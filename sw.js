@@ -1,4 +1,4 @@
-const CACHE='ot30-basal-v2-20260909';
+const CACHE='ot30-basal-v3-20260909-1';
 const ASSETS=['./','./index.html','./styles.css','./app.js','./manifest.webmanifest','./icon.svg'];
 
 self.addEventListener('install',event=>{

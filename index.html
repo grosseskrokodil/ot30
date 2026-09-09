@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#e8f7ed" />
+  <meta name="theme-color" content="#a8c3a0" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Basaltemperatur</title>
@@ -63,11 +63,13 @@
             </div>
           </div>
 
-          <div class="chart-legend chart-legend-wrap">
-            <span><i class="legend-dot neutral"></i>ohne Schleimangabe</span>
-            <span><i class="legend-dot creamy"></i>cremig</span>
-            <span><i class="legend-dot elastic"></i>elastisch</span>
-            <span><i class="legend-band period"></i>Blutung</span>
+          <div id="dynamicLegend" class="visual-legend" aria-label="Dynamische Farblegende">
+            <i class="legend-dot neutral" title="Temperatur ohne Zervixschleim"></i>
+            <i class="legend-dot creamy" title="Cremig"></i>
+            <i class="legend-dot elastic" title="Elastisch"></i>
+            <i class="legend-dot mucus-only creamy-only" title="Cremig ohne Temperatur"></i>
+            <i class="legend-dot mucus-only elastic-only" title="Elastisch ohne Temperatur"></i>
+            <i class="legend-band period" title="Blutung"></i>
           </div>
           <div class="chart-foot">
             <span id="chartRangeLabel">35,5–37,5 °C</span>
@@ -162,19 +164,120 @@
           <div id="cycleStartList" class="cycle-list"></div>
         </div>
 
-        <div class="card">
-          <div class="section-head"><div><div class="muted">Diagramm</div><h2>Temperaturbereich</h2></div></div>
-          <div class="range-grid">
+        <div class="card settings-card">
+          <div class="section-head"><div><div class="muted">Darstellung</div><h2>Kurve & Punkte</h2></div></div>
+
+          <div class="setting-block">
+            <div class="setting-row-head"><label for="visibleDays">Kurvenstreckung</label><output id="visibleDaysValue">14 Tage</output></div>
+            <div class="range-with-default" data-range-wrap="visibleDays"><input id="visibleDays" type="range" min="7" max="40" step="1" value="14" data-default="14" /><i class="default-marker" title="Standardwert"></i></div>
+            <div class="preview-wrap"><svg id="settingsPreview" viewBox="0 0 320 92" role="img" aria-label="Beispielkurve für die aktuellen Darstellungseinstellungen"></svg></div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-row-head"><label for="pointSize">Punktgröße</label><output id="pointSizeValue">7 px</output></div>
+            <div class="range-with-default" data-range-wrap="pointSize"><input id="pointSize" type="range" min="4" max="12" step="1" value="7" data-default="7" /><i class="default-marker" title="Standardwert"></i></div>
+          </div>
+
+          <div class="range-grid compact-grid">
             <label>Von <input id="yMinInput" type="number" inputmode="decimal" step="0.1" value="35.5" /></label>
             <label>Bis <input id="yMaxInput" type="number" inputmode="decimal" step="0.1" value="37.5" /></label>
           </div>
-          <button id="saveRange" class="secondary-button" type="button">Bereich speichern</button>
+          <button id="saveRange" class="secondary-button" type="button">Temperaturbereich speichern</button>
+        </div>
+
+        <div class="card settings-card">
+          <div class="section-head"><div><div class="muted">Farben</div><h2>Design-Presets</h2></div><span id="themeStatus" class="theme-status">Salbei</span></div>
+          <div id="themePresets" class="theme-presets" aria-label="Design-Presets"></div>
+          <div class="custom-color-row top-gap">
+            <label for="customAccent">Eigene App-Farbe</label>
+            <input id="customAccent" type="color" value="#a8c3a0" aria-label="Eigene App-Farbe wählen" />
+          </div>
+
+          <div class="color-grid top-gap">
+            <label><span>Punktrand</span><input id="pointBorderColor" type="color" /></label>
+            <label><span>Neutral</span><input id="pointNeutralColor" type="color" /></label>
+            <label><span>Cremig</span><input id="pointCreamyColor" type="color" /></label>
+            <label><span>Elastisch</span><input id="pointElasticColor" type="color" /></label>
+          </div>
+          <p class="hint">Die Farblegende im Temperaturgraphen passt sich automatisch an deine Auswahl an.</p>
+        </div>
+
+        <div class="card settings-card">
+          <div class="section-head"><div><div class="muted">Prognose</div><h2>Einflussfaktoren</h2></div></div>
+          <p class="body-copy">Die Markierung am Slider zeigt jeweils den Standardwert. Änderungen wirken nur auf die Periodenprognose im Kalender.</p>
+
+          <div class="forecast-settings">
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastRecentWeight">Gewichtung neuer Zyklen</label><output id="forecastRecentWeightValue">65 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastRecentWeight"><input id="forecastRecentWeight" type="range" min="0" max="100" step="5" value="65" data-default="65" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = jüngere Zyklen zählen stärker als ältere.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastHistoryDepth">Historische Tiefe</label><output id="forecastHistoryDepthValue">8 Zyklen</output></div>
+              <div class="range-with-default" data-range-wrap="forecastHistoryDepth"><input id="forecastHistoryDepth" type="range" min="3" max="24" step="1" value="8" data-default="8" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Maximale Anzahl vergangener Zyklen, die berücksichtigt werden.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastOutlierDamping">Ausreißer-Dämpfung</label><output id="forecastOutlierDampingValue">70 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastOutlierDamping"><input id="forecastOutlierDamping" type="range" min="0" max="100" step="5" value="70" data-default="70" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = ungewöhnlich kurze oder lange Zyklen beeinflussen die Schätzung weniger.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastCurrentCycle">Einfluss aktueller Zyklus</label><output id="forecastCurrentCycleValue">40 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastCurrentCycle"><input id="forecastCurrentCycle" type="range" min="0" max="100" step="5" value="40" data-default="40" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = die Prognose reagiert stärker darauf, wie weit der aktuelle Zyklus bereits fortgeschritten ist.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastTemperatureInfluence">Einfluss Temperaturverlauf</label><output id="forecastTemperatureInfluenceValue">50 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastTemperatureInfluence"><input id="forecastTemperatureInfluence" type="range" min="0" max="100" step="5" value="50" data-default="50" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = ein erkannter Temperaturanstieg wirkt stärker auf die zeitliche Einordnung.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastTemperatureSensitivity">Temperaturanstieg-Sensitivität</label><output id="forecastTemperatureSensitivityValue">50 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastTemperatureSensitivity"><input id="forecastTemperatureSensitivity" type="range" min="0" max="100" step="5" value="50" data-default="50" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = kleinere, aber anhaltende Temperaturanstiege werden früher berücksichtigt.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastMucusInfluence">Einfluss Zervixschleim</label><output id="forecastMucusInfluenceValue">25 %</output></div>
+              <div class="range-with-default" data-range-wrap="forecastMucusInfluence"><input id="forecastMucusInfluence" type="range" min="0" max="100" step="5" value="25" data-default="25" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Höher = persönliche historische Schleimdaten werden stärker berücksichtigt.</small>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-row-head"><label for="forecastWindowDays">Breite Prognosefenster</label><output id="forecastWindowDaysValue">5 Tage</output></div>
+              <div class="range-with-default" data-range-wrap="forecastWindowDays"><input id="forecastWindowDays" type="range" min="3" max="11" step="2" value="5" data-default="5" /><i class="default-marker" title="Standardwert"></i></div>
+              <small>Bestimmt die Anzahl violett markierter Tage rund um den wahrscheinlichsten Termin.</small>
+            </div>
+          </div>
+
+          <label class="toggle-row top-gap"><input id="forecastRequireHistory" type="checkbox" /><span>Prognose nur bei ausreichenden Daten anzeigen</span></label>
+          <button id="resetForecast" class="secondary-button top-gap" type="button">↻ Zurück auf Standard setzen</button>
         </div>
 
         <div class="card">
           <div class="section-head"><div><div class="muted">Bluetooth</div><h2>OT30</h2></div></div>
           <p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Bekannte Geräte werden beim Start nach Möglichkeit automatisch wiederverbunden.</p>
           <button id="forgetDevice" class="danger-button top-gap" type="button">Gespeicherte Gerätefreigabe vergessen</button>
+        </div>
+
+        <div class="card">
+          <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
+          <div class="app-info-grid">
+            <span>Version</span><strong>3.0</strong>
+            <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
+            <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
+            <span>Blutungstage</span><strong id="infoBleedingDays">0</strong>
+            <span>Erkannte Zyklusstarts</span><strong id="infoCycles">0</strong>
+            <span>Lokaler Speicher</span><strong id="infoStorage">0 KB</strong>
+            <span>Letzter OT30-Sync</span><strong id="infoLastSync">–</strong>
+            <span>Letztes Backup</span><strong id="infoLastBackup">–</strong>
+          </div>
         </div>
       </section>
     </main>
@@ -191,37 +294,38 @@
   <div id="toast" class="toast hidden" role="status"></div>
 
   <dialog id="measurementDialog" class="sheet-dialog">
-    <form method="dialog" id="measurementForm">
-      <div class="dialog-head">
-        <h2 id="measurementDialogTitle">Messung hinzufügen</h2>
-        <button class="icon-button" value="cancel" aria-label="Schließen">×</button>
+    <form id="measurementForm" novalidate>
+      <div class="dialog-head sticky-head">
+        <h2 id="measurementDialogTitle">Eintrag hinzufügen</h2>
+        <button id="measurementClose" class="icon-button" type="button" aria-label="Schließen">×</button>
       </div>
       <input id="measurementId" type="hidden" />
-      <label>Datum<input id="measurementDate" type="date" required /></label>
-      <label>Uhrzeit<input id="measurementTime" type="time" step="1" required /></label>
-      <label>Temperatur (°C)<input id="measurementTemperature" type="number" step="0.01" inputmode="decimal" required /></label>
-      <label>Zervixschleim
+      <label>Datum<input id="measurementDate" type="date" /></label>
+      <label>Uhrzeit<input id="measurementTime" type="time" step="1" /></label>
+      <label>Temperatur (°C) <span class="optional">optional</span><input id="measurementTemperature" type="number" step="0.01" inputmode="decimal" /></label>
+      <label>Zervixschleim <span class="optional">optional</span>
         <select id="measurementMucus">
           <option value="">Keine Angabe</option>
           <option value="creamy">Cremig</option>
           <option value="elastic">Elastisch</option>
         </select>
       </label>
-      <div class="dialog-actions">
-        <button class="secondary-button" value="cancel">Abbrechen</button>
-        <button class="primary-button" id="saveMeasurement" value="default">Speichern</button>
+      <p class="hint no-top-margin">Temperatur oder Zervixschleim genügt. Ein vorhandener Tagesdatensatz wird ergänzt statt doppelt angelegt.</p>
+      <div class="dialog-actions sticky-actions">
+        <button id="measurementCancel" class="secondary-button" type="button">Abbrechen</button>
+        <button class="primary-button" id="saveMeasurement" type="submit">Speichern</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="dayDialog" class="sheet-dialog">
-    <form method="dialog" id="dayForm">
-      <div class="dialog-head">
+    <form id="dayForm" novalidate>
+      <div class="dialog-head sticky-head">
         <div>
           <div class="muted">Tag bearbeiten</div>
           <h2 id="dayDialogTitle">–</h2>
         </div>
-        <button class="icon-button" value="cancel" aria-label="Schließen">×</button>
+        <button id="dayClose" class="icon-button" type="button" aria-label="Schließen">×</button>
       </div>
       <input id="dayDate" type="hidden" />
 
@@ -235,16 +339,25 @@
         </select>
       </div>
 
+      <div>
+        <label class="field-title" for="dayMucus">Zervixschleim</label>
+        <select id="dayMucus">
+          <option value="">Keine Angabe</option>
+          <option value="creamy">Cremig</option>
+          <option value="elastic">Elastisch</option>
+        </select>
+      </div>
+
       <div class="day-measurements-head">
-        <span class="field-title">Messung & Zervixschleim</span>
-        <button id="addDayMeasurement" class="text-button" type="button">+ Messung</button>
+        <span class="field-title">Temperaturmessungen</span>
+        <button id="addDayMeasurement" class="text-button" type="button">+ Temperatur</button>
       </div>
       <div id="dayMeasurements" class="day-measurements"></div>
       <div id="dayNoMeasurement" class="hint">Für diesen Tag ist keine Temperaturmessung vorhanden.</div>
 
-      <div class="dialog-actions">
-        <button class="secondary-button" value="cancel">Abbrechen</button>
-        <button class="primary-button" value="default">Speichern</button>
+      <div class="dialog-actions sticky-actions">
+        <button id="dayCancel" class="secondary-button" type="button">Abbrechen</button>
+        <button class="primary-button" type="submit">Speichern</button>
       </div>
     </form>
   </dialog>

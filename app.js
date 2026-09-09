@@ -1,14 +1,52 @@
 const OT30_SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
-const STORAGE_KEY = 'ot30-basal-v2';
-const LEGACY_STORAGE_KEY = 'ot30-basal-v1';
+const STORAGE_KEY = 'ot30-basal-v3';
+const LEGACY_KEYS = ['ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
+
+const DEFAULT_SETTINGS = {
+  yMin: 35.5,
+  yMax: 37.5,
+  visibleDays: 14,
+  pointSize: 7,
+  theme: 'sage',
+  colors: {
+    pointBorder: '#4f7550',
+    pointNeutral: '#ffffff',
+    creamy: '#f3e8a7',
+    elastic: '#e8c93c',
+  },
+  forecast: {
+    recentWeight: 65,
+    historyDepth: 8,
+    outlierDamping: 70,
+    currentCycle: 40,
+    temperatureInfluence: 50,
+    temperatureSensitivity: 50,
+    mucusInfluence: 25,
+    windowDays: 5,
+    requireHistory: false,
+  },
+  lastBackup: null,
+  paletteAdjusted: false,
+};
+
+const THEME_PRESETS = {
+  sage:       { name:'Salbei',     primary:'#a8c3a0', dark:'#4f7550', bg:'#f4f8f3', soft:'#e7f0e4', text:'#263528', muted:'#6f7d70', line:'#dde6dc', pointBorder:'#4f7550', pointNeutral:'#ffffff', creamy:'#f3e8a7', elastic:'#e8c93c' },
+  lavender:   { name:'Lavendel',   primary:'#c5b5e3', dark:'#7963a7', bg:'#f8f5fb', soft:'#eee8f8', text:'#322d3b', muted:'#77707e', line:'#e7e0ed', pointBorder:'#7963a7', pointNeutral:'#ffffff', creamy:'#f4e8ae', elastic:'#e6c63a' },
+  terracotta: { name:'Terracotta', primary:'#d99a7c', dark:'#9b5e46', bg:'#fcf6f2', soft:'#f6e5dc', text:'#3b2d27', muted:'#806f67', line:'#eadfd8', pointBorder:'#9b5e46', pointNeutral:'#fffdfc', creamy:'#f3e5b0', elastic:'#e0b834' },
+  dustyRose:  { name:'Altrosa',    primary:'#d9a9b5', dark:'#9c6676', bg:'#fcf6f8', soft:'#f4e5e9', text:'#3b2e33', muted:'#806f75', line:'#eadfe3', pointBorder:'#9c6676', pointNeutral:'#ffffff', creamy:'#f3e6a6', elastic:'#e4be35' },
+  sand:       { name:'Sand',       primary:'#d8c3a5', dark:'#8c7358', bg:'#fbf8f2', soft:'#f1e8da', text:'#3a332b', muted:'#7d756b', line:'#e8e1d7', pointBorder:'#8c7358', pointNeutral:'#fffefd', creamy:'#f5e8b5', elastic:'#d6b331' },
+  apricot:    { name:'Apricot',    primary:'#e7b28f', dark:'#a66b50', bg:'#fcf7f2', soft:'#f8e9de', text:'#3e3029', muted:'#837168', line:'#eadfd8', pointBorder:'#a66b50', pointNeutral:'#fffdfb', creamy:'#f5e6ac', elastic:'#dfbb33' },
+  toscana:    { name:'Toscana',    primary:'#c98b62', dark:'#87533c', bg:'#fbf5ef', soft:'#f2e2d5', text:'#392c25', muted:'#796a61', line:'#e7ddd4', pointBorder:'#87533c', pointNeutral:'#fffdfb', creamy:'#f1df9d', elastic:'#d9b12e' },
+  oliva:      { name:'Oliva',      primary:'#a9ad78', dark:'#676b43', bg:'#f7f7f0', soft:'#e9ead8', text:'#343629', muted:'#747667', line:'#e1e2d5', pointBorder:'#676b43', pointNeutral:'#fffffc', creamy:'#f1e4a3', elastic:'#d8bb31' },
+};
 
 const state = {
   measurements: [],
   cycleStarts: [],
   dayData: {},
-  settings: { yMin: 35.5, yMax: 37.5 },
+  settings: structuredCloneSafe(DEFAULT_SETTINGS),
   calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   device: null,
   characteristic: null,
@@ -16,28 +54,53 @@ const state = {
   syncStats: { received: 0, added: 0, duplicate: 0 },
   reconnectTimer: null,
   chartStartDate: null,
-  chartDaySpacing: 32,
+  chartDaySpacing: 28,
   chartFirstRender: true,
+  returnToDayDate: null,
 };
 
 const el = id => document.getElementById(id);
+
+function structuredCloneSafe(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function mergeSettings(saved={}) {
+  return {
+    ...structuredCloneSafe(DEFAULT_SETTINGS),
+    ...saved,
+    colors: { ...DEFAULT_SETTINGS.colors, ...(saved.colors || {}) },
+    forecast: { ...DEFAULT_SETTINGS.forecast, ...(saved.forecast || {}) },
+  };
+}
 
 function loadState() {
   try {
     let saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (!saved) {
-      const legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || 'null');
-      if (legacy) {
-        saved = { ...legacy, version: 2, dayData: {} };
+      for (const key of LEGACY_KEYS) {
+        const legacy = JSON.parse(localStorage.getItem(key) || 'null');
+        if (legacy) { saved = legacy; break; }
       }
     }
     saved = saved || {};
-    state.measurements = Array.isArray(saved.measurements) ? saved.measurements.map(normalizeMeasurement) : [];
+    state.measurements = Array.isArray(saved.measurements)
+      ? saved.measurements.map(normalizeMeasurement).filter(m => isDateKey(m.date) && Number.isFinite(m.temperature))
+      : [];
     state.cycleStarts = Array.isArray(saved.cycleStarts) ? saved.cycleStarts.filter(isDateKey) : [];
-    state.dayData = saved.dayData && typeof saved.dayData === 'object' ? normalizeDayData(saved.dayData) : {};
-    state.settings = { ...state.settings, ...(saved.settings || {}) };
+    state.dayData = normalizeDayData(saved.dayData || {});
+    state.settings = mergeSettings(saved.settings || {});
     state.lastSync = saved.lastSync || null;
+
+    // V2-Migration: Zervixschleim war an der Temperaturmessung gespeichert.
+    for (const m of state.measurements) {
+      if (m.mucus && !state.dayData[m.date]?.mucus) {
+        state.dayData[m.date] = { ...(state.dayData[m.date] || {}), mucus: m.mucus };
+      }
+    }
+
     state.measurements.sort((a,b) => measurementDate(a) - measurementDate(b));
+    applyTheme();
     persist();
   } catch (e) {
     console.warn('Lokale Daten konnten nicht geladen werden', e);
@@ -49,14 +112,15 @@ function normalizeDayData(dayData) {
   for (const [date, value] of Object.entries(dayData || {})) {
     if (!isDateKey(date)) continue;
     const bleeding = ['light','medium','heavy'].includes(value?.bleeding) ? value.bleeding : null;
-    if (bleeding) out[date] = { bleeding };
+    const mucus = ['creamy','elastic'].includes(value?.mucus) ? value.mucus : null;
+    if (bleeding || mucus) out[date] = { ...(bleeding ? { bleeding } : {}), ...(mucus ? { mucus } : {}) };
   }
   return out;
 }
 
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 2,
+    version: 3,
     measurements: state.measurements,
     cycleStarts: state.cycleStarts,
     dayData: state.dayData,
@@ -75,7 +139,7 @@ function localDateKey(date) {
 }
 
 function parseLocalDate(dateStr, timeStr='00:00:00') {
-  const [y,m,d] = dateStr.split('-').map(Number);
+  const [y,m,d] = String(dateStr).split('-').map(Number);
   const [hh=0,mm=0,ss=0] = String(timeStr || '00:00:00').split(':').map(Number);
   return new Date(y, m-1, d, hh, mm, ss);
 }
@@ -93,8 +157,8 @@ function diffDays(a, b) {
 }
 
 function dateMax(...values) { return values.filter(Boolean).sort().at(-1) || null; }
-function dateMin(...values) { return values.filter(Boolean).sort()[0] || null; }
 function measurementDate(m) { return parseLocalDate(m.date, m.time); }
+function clamp(v,min,max) { return Math.max(min,Math.min(max,v)); }
 
 function formatDate(dateStr, opts={ day:'2-digit', month:'2-digit', year:'numeric' }) {
   return parseLocalDate(dateStr).toLocaleDateString('de-DE', opts);
@@ -109,15 +173,9 @@ function formatShortDate(dateStr) {
 }
 
 function tempLabel(v) { return `${Number(v).toFixed(2).replace('.', ',')} °C`; }
-
-function bleedingLabel(value) {
-  return ({ light:'Leicht', medium:'Mittel', heavy:'Stark' })[value] || 'Keine';
-}
-
-function mucusLabel(value) {
-  return ({ creamy:'Cremig', elastic:'Elastisch' })[value] || 'Keine Angabe';
-}
-
+function bleedingLabel(value) { return ({ light:'Leicht', medium:'Mittel', heavy:'Stark' })[value] || 'Keine'; }
+function mucusLabel(value) { return ({ creamy:'Cremig', elastic:'Elastisch' })[value] || 'Keine Angabe'; }
+function mucusForDate(dateStr) { return state.dayData[dateStr]?.mucus || null; }
 function isBleeding(dateStr) { return Boolean(state.dayData[dateStr]?.bleeding); }
 
 function bleedingCycleStarts() {
@@ -158,6 +216,7 @@ function normalizeMeasurement(m) {
 
 function upsertMeasurement(m) {
   m = normalizeMeasurement(m);
+  if (!isDateKey(m.date) || !Number.isFinite(m.temperature)) return false;
   const key = makeId(m);
   const existing = state.measurements.find(x => makeId(x) === key);
   if (existing) return false;
@@ -171,12 +230,15 @@ function measurementsForDate(dateStr) {
   return state.measurements.filter(m => m.date === dateStr).sort((a,b) => measurementDate(a)-measurementDate(b));
 }
 
+function firstMeasurementForDate(dateStr) {
+  return measurementsForDate(dateStr)[0] || null;
+}
+
 function signed24(a,b,c) {
   let n = a | (b << 8) | (c << 16);
   if (n & 0x800000) n |= 0xff000000;
   return n;
 }
-
 function signed8(n) { return n > 127 ? n - 256 : n; }
 
 function decodeOt30Packet(dataView) {
@@ -187,12 +249,7 @@ function decodeOt30Packet(dataView) {
   const exponent = signed8(bytes[4]);
   const temperature = mantissa * Math.pow(10, exponent);
   const year = bytes[5] | (bytes[6] << 8);
-  const month = bytes[7];
-  const day = bytes[8];
-  const hour = bytes[9];
-  const minute = bytes[10];
-  const second = bytes[11];
-  const type = bytes[12];
+  const month = bytes[7], day = bytes[8], hour = bytes[9], minute = bytes[10], second = bytes[11], type = bytes[12];
   const date = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
   const time = `${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}:${String(second).padStart(2,'0')}`;
   return { flags, temperature, date, time, type, raw: Array.from(bytes).map(b => b.toString(16).padStart(2,'0').toUpperCase()).join('-') };
@@ -202,18 +259,10 @@ function onMeasurement(event) {
   state.syncStats.received++;
   try {
     const decoded = decodeOt30Packet(event.target.value);
-    const added = upsertMeasurement({
-      date: decoded.date,
-      time: decoded.time,
-      temperature: decoded.temperature,
-      source: 'OT30',
-      mucus: null,
-    });
+    const added = upsertMeasurement({ date: decoded.date, time: decoded.time, temperature: decoded.temperature, source: 'OT30' });
     if (added) state.syncStats.added++; else state.syncStats.duplicate++;
     state.lastSync = new Date().toISOString();
-    persist();
-    renderAll();
-    setSyncText();
+    persist(); renderAll(); setSyncText();
   } catch (e) {
     console.error('OT30 Paket konnte nicht dekodiert werden', e);
     toast('Ein OT30-Paket konnte nicht gelesen werden.');
@@ -260,10 +309,7 @@ async function connectOt30(manual=true) {
       if (!device) return;
     }
     if (!device) {
-      device = await navigator.bluetooth.requestDevice({
-        filters: [{ namePrefix: 'OT30' }],
-        optionalServices: [OT30_SERVICE],
-      });
+      device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'OT30' }], optionalServices: [OT30_SERVICE] });
     }
     await attachDevice(device);
   } catch (e) {
@@ -286,18 +332,13 @@ function onDisconnected() {
 }
 
 function setSyncText() {
-  if (state.syncStats.received > 0) {
-    el('syncSummary').textContent = `${state.syncStats.received} empfangen · ${state.syncStats.added} neu · ${state.syncStats.duplicate} bereits vorhanden`;
-  } else if (state.lastSync) {
-    el('syncSummary').textContent = `Letzte Synchronisation ${new Date(state.lastSync).toLocaleString('de-DE')}`;
-  } else {
-    el('syncSummary').textContent = 'Noch keine Synchronisation';
-  }
+  if (state.syncStats.received > 0) el('syncSummary').textContent = `${state.syncStats.received} empfangen · ${state.syncStats.added} neu · ${state.syncStats.duplicate} bereits vorhanden`;
+  else if (state.lastSync) el('syncSummary').textContent = `Letzte Synchronisation ${new Date(state.lastSync).toLocaleString('de-DE')}`;
+  else el('syncSummary').textContent = 'Noch keine Synchronisation';
 }
 
 function renderLatest() {
-  const sorted = state.measurements.slice().sort((a,b) => measurementDate(b) - measurementDate(a));
-  const latest = sorted[0];
+  const latest = state.measurements.slice().sort((a,b) => measurementDate(b) - measurementDate(a))[0];
   if (!latest) {
     el('latestTemperature').textContent = '–';
     el('latestMeta').textContent = 'Noch keine Messung gespeichert';
@@ -305,7 +346,7 @@ function renderLatest() {
     return;
   }
   el('latestTemperature').textContent = tempLabel(latest.temperature);
-  const mucus = latest.mucus ? ` · ${mucusLabel(latest.mucus)}` : '';
+  const mucus = mucusForDate(latest.date) ? ` · ${mucusLabel(mucusForDate(latest.date))}` : '';
   el('latestMeta').textContent = `${formatDate(latest.date)} · ${latest.time.slice(0,5)} Uhr${mucus}`;
   const zt = cycleDayFor(latest.date);
   el('cycleBadge').textContent = zt ? `ZT ${zt}` : 'ZT –';
@@ -320,12 +361,13 @@ function svgEl(name, attrs={}) {
 function chartRange() {
   const today = localDateKey(new Date());
   const starts = effectiveCycleStarts();
-  const recentCutoff = addDays(today, -400);
+  const recentCutoff = addDays(today, -500);
   const recentMeasurements = state.measurements.filter(m => m.date >= recentCutoff);
+  const dayDates = Object.keys(state.dayData).filter(d => d >= recentCutoff);
   let start = null;
-
   if (starts.length) start = starts[0];
   else if (recentMeasurements.length) start = recentMeasurements.map(m => m.date).sort()[0];
+  else if (dayDates.length) start = dayDates.sort()[0];
   else if (state.measurements.length) start = state.measurements.map(m => m.date).sort().at(-1);
   else start = addDays(today, -30);
 
@@ -345,13 +387,21 @@ function renderMonthJump(start, end) {
   while (cursor <= endMonth) {
     const value = `${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,'0')}`;
     const option = document.createElement('option');
-    option.value = value;
-    option.textContent = formatMonth(cursor);
-    select.appendChild(option);
+    option.value = value; option.textContent = formatMonth(cursor); select.appendChild(option);
     cursor = new Date(cursor.getFullYear(), cursor.getMonth()+1, 1);
   }
   const todayMonth = localDateKey(new Date()).slice(0,7);
   select.value = [...select.options].some(o => o.value === current) ? current : ([...select.options].some(o=>o.value===todayMonth) ? todayMonth : select.options[select.options.length-1]?.value || '');
+}
+
+function chartColors() {
+  return {
+    border: state.settings.colors.pointBorder,
+    neutral: state.settings.colors.pointNeutral,
+    creamy: state.settings.colors.creamy,
+    elastic: state.settings.colors.elastic,
+    curve: state.settings.colors.pointBorder,
+  };
 }
 
 function renderContinuousChart() {
@@ -363,74 +413,81 @@ function renderContinuousChart() {
   renderMonthJump(start, end);
   el('chartRangeLabel').textContent = `${String(state.settings.yMin).replace('.',',')}–${String(state.settings.yMax).replace('.',',')} °C`;
 
+  const mucusOnlyDates = Object.keys(state.dayData).filter(d => state.dayData[d]?.mucus && measurementsForDate(d).length === 0 && d >= start && d <= end);
   const dataInRange = data.filter(m => m.date >= start && m.date <= end);
-  el('chartEmpty').classList.toggle('hidden', dataInRange.length > 0);
+  el('chartEmpty').classList.toggle('hidden', dataInRange.length > 0 || mucusOnlyDates.length > 0);
 
-  const H=330,L=48,R=24,T=20,B=43;
-  const daySpacing=state.chartDaySpacing;
+  const H=360,L=48,R=24,T=20,PLOT_BOTTOM=285,MARKER_Y=316,LABEL_Y=345;
+  const viewport = Math.max(320, el('chartScroll').clientWidth || window.innerWidth - 32);
+  const visibleDays = clamp(Number(state.settings.visibleDays) || 14, 7, 40);
+  const daySpacing = clamp((viewport - L - R) / visibleDays, 12, 58);
+  state.chartDaySpacing = daySpacing;
   const totalDays=Math.max(1,diffDays(start,end)+1);
-  const W=Math.max(720, L+R+totalDays*daySpacing);
+  const W=Math.max(viewport, L+R+totalDays*daySpacing);
   const yMin=Number(state.settings.yMin), yMax=Number(state.settings.yMax);
+  const colors=chartColors();
   const xForDate = (dateStr, time='00:00:00') => {
     const [hh=0,mm=0,ss=0] = String(time).split(':').map(Number);
     const fraction=(hh*3600+mm*60+ss)/86400;
     return L + (diffDays(start,dateStr)+fraction)*daySpacing;
   };
-  const yFor = temp => T + (yMax-temp)/(yMax-yMin)*(H-T-B);
+  const yFor = temp => T + (yMax-temp)/(yMax-yMin)*(PLOT_BOTTOM-T);
 
-  svg.setAttribute('width', W);
-  svg.setAttribute('height', H);
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   el('chartCanvas').style.width = `${W}px`;
 
   for (let i=0;i<=4;i++) {
     const val = yMin + (yMax-yMin)*i/4;
     const y = yFor(val);
-    svg.appendChild(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#dfeae2','stroke-width':'1'}));
-    const txt=svgEl('text',{x:L-9,y:y+4,'text-anchor':'end',fill:'#789083','font-size':'12'}); txt.textContent=val.toFixed(1).replace('.',','); svg.appendChild(txt);
+    svg.appendChild(svgEl('line',{x1:L,y1:y,x2:W-R,y2:y,stroke:'#dfe5df','stroke-width':'1'}));
+    const txt=svgEl('text',{x:L-9,y:y+4,'text-anchor':'end',fill:'#788078','font-size':'12'}); txt.textContent=val.toFixed(1).replace('.',','); svg.appendChild(txt);
   }
 
   const starts = new Set(effectiveCycleStarts());
   for (let i=0;i<totalDays;i++) {
-    const date=addDays(start,i);
-    const x=xForDate(date);
-    const bleeding=state.dayData[date]?.bleeding;
+    const date=addDays(start,i); const x=xForDate(date); const bleeding=state.dayData[date]?.bleeding;
     if (bleeding) {
       const fill=bleeding==='heavy'?'#ee9cac':bleeding==='medium'?'#f8cbd5':'#fde8ec';
-      svg.appendChild(svgEl('rect',{x:x-daySpacing/2,y:T,width:daySpacing,height:H-T-B,fill,opacity:'0.72'}));
+      svg.appendChild(svgEl('rect',{x:x-daySpacing/2,y:T,width:daySpacing,height:PLOT_BOTTOM-T,fill,opacity:'0.72'}));
     }
-    if (starts.has(date)) {
-      svg.appendChild(svgEl('line',{x1:x-daySpacing/2,y1:T,x2:x-daySpacing/2,y2:H-B,stroke:'#9dc9a8','stroke-width':'2','stroke-dasharray':'4 5'}));
-    }
+    if (starts.has(date)) svg.appendChild(svgEl('line',{x1:x-daySpacing/2,y1:T,x2:x-daySpacing/2,y2:PLOT_BOTTOM,stroke:themeValue('dark'),'stroke-width':'2','stroke-dasharray':'4 5',opacity:'.45'}));
     const zt=cycleDayFor(date);
     if (zt) {
-      const txt=svgEl('text',{x,y:H-14,'text-anchor':'middle',fill:zt===1?'#2f7d49':'#789083','font-size':zt===1?'11':'10','font-weight':zt===1?'800':'500'});
-      txt.textContent=String(zt);
-      svg.appendChild(txt);
+      const txt=svgEl('text',{x,y:LABEL_Y,'text-anchor':'middle',fill:zt===1?themeValue('dark'):'#7a817b','font-size':zt===1?'11':'10','font-weight':zt===1?'800':'500'});
+      txt.textContent=String(zt); svg.appendChild(txt);
     }
   }
 
-  if (!dataInRange.length) return;
-
-  const points=dataInRange.map(m=>({m,x:xForDate(m.date,m.time),y:yFor(m.temperature)}));
-  const path=svgEl('path',{fill:'none',stroke:'#4d9e64','stroke-width':'4','stroke-linecap':'round','stroke-linejoin':'round'});
-  path.setAttribute('d',points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' '));
-  svg.appendChild(path);
-
-  points.forEach(p=>{
-    const fill=p.m.mucus==='creamy'?'#fff2b6':p.m.mucus==='elastic'?'#f2c94c':'#ffffff';
-    const c=svgEl('circle',{cx:p.x,cy:p.y,r:'7',fill,stroke:'#3e8f57','stroke-width':'4','data-id':p.m.id,tabindex:'0'});
-    c.addEventListener('click',()=>showChartTooltip(p,W,H));
-    c.addEventListener('touchstart',()=>showChartTooltip(p,W,H),{passive:true});
+  // Zervixschleim ohne Temperatur: eigene Markerzeile.
+  svg.appendChild(svgEl('line',{x1:L,y1:MARKER_Y,x2:W-R,y2:MARKER_Y,stroke:'#e0e4e0','stroke-width':'1'}));
+  mucusOnlyDates.forEach(date=>{
+    const mucus=mucusForDate(date);
+    const fill=mucus==='elastic'?colors.elastic:colors.creamy;
+    const c=svgEl('circle',{cx:xForDate(date,'12:00:00'),cy:MARKER_Y,r:String(Math.max(4,Number(state.settings.pointSize)-1)),fill,stroke:'#aeb6b0','stroke-width':'2','data-mucus-date':date,tabindex:'0'});
+    const info={m:{date,time:'',temperature:null},x:xForDate(date,'12:00:00'),y:MARKER_Y,mucusOnly:true};
+    c.addEventListener('click',()=>showChartTooltip(info,W,H));
+    c.addEventListener('touchstart',()=>showChartTooltip(info,W,H),{passive:true});
     svg.appendChild(c);
   });
 
+  if (dataInRange.length) {
+    const points=dataInRange.map(m=>({m,x:xForDate(m.date,m.time),y:yFor(m.temperature)}));
+    const path=svgEl('path',{fill:'none',stroke:colors.curve,'stroke-width':'4','stroke-linecap':'round','stroke-linejoin':'round'});
+    path.setAttribute('d',points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' ')); svg.appendChild(path);
+
+    points.forEach(p=>{
+      const mucus=mucusForDate(p.m.date);
+      const fill=mucus==='creamy'?colors.creamy:mucus==='elastic'?colors.elastic:colors.neutral;
+      const c=svgEl('circle',{cx:p.x,cy:p.y,r:String(state.settings.pointSize),fill,stroke:colors.border,'stroke-width':'4','data-id':p.m.id,tabindex:'0'});
+      c.addEventListener('click',()=>showChartTooltip(p,W,H));
+      c.addEventListener('touchstart',()=>showChartTooltip(p,W,H),{passive:true});
+      svg.appendChild(c);
+    });
+  }
+
   if (state.chartFirstRender) {
     state.chartFirstRender=false;
-    requestAnimationFrame(()=>{
-      const scroller=el('chartScroll');
-      scroller.scrollLeft=Math.max(0,scroller.scrollWidth-scroller.clientWidth);
-    });
+    requestAnimationFrame(()=>{ const scroller=el('chartScroll'); scroller.scrollLeft=Math.max(0,scroller.scrollWidth-scroller.clientWidth); });
   }
 }
 
@@ -441,116 +498,171 @@ function showChartTooltip(p,W,H) {
   const x=svgRect.left-chartRect.left + (p.x/W)*svgRect.width;
   const y=svgRect.top-chartRect.top + (p.y/H)*svgRect.height;
   const zt=cycleDayFor(p.m.date);
-  const mucus=p.m.mucus?` · ${mucusLabel(p.m.mucus)}`:'';
+  const mucus=mucusForDate(p.m.date);
   const bleeding=state.dayData[p.m.date]?.bleeding?`<br>Blutung: ${bleedingLabel(state.dayData[p.m.date].bleeding)}`:'';
-  tip.innerHTML=`<strong>${tempLabel(p.m.temperature)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date,{day:'2-digit',month:'2-digit',year:'numeric'})} · ${p.m.time.slice(0,5)}${mucus}${bleeding}`;
+  if (p.mucusOnly) tip.innerHTML=`<strong>${mucusLabel(mucus)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date)}<br>Keine Temperaturmessung${bleeding}`;
+  else tip.innerHTML=`<strong>${tempLabel(p.m.temperature)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date)} · ${p.m.time.slice(0,5)}${mucus?` · ${mucusLabel(mucus)}`:''}${bleeding}`;
   tip.style.left=`${x}px`; tip.style.top=`${y}px`; tip.classList.remove('hidden');
   clearTimeout(tip._timer); tip._timer=setTimeout(()=>tip.classList.add('hidden'),3500);
 }
 
 function median(values) {
   if (!values.length) return null;
-  const a=values.slice().sort((x,y)=>x-y);
-  const mid=Math.floor(a.length/2);
+  const a=values.slice().sort((x,y)=>x-y), mid=Math.floor(a.length/2);
   return a.length%2?a[mid]:(a[mid-1]+a[mid])/2;
+}
+
+function cycleTemperatureSeries(start,end) {
+  const byDate=new Map();
+  state.measurements
+    .filter(m=>m.date>=start && (!end || m.date<end))
+    .sort((a,b)=>measurementDate(a)-measurementDate(b))
+    .forEach(m=>{ if (!byDate.has(m.date)) byDate.set(m.date,m.temperature); });
+  return [...byDate.entries()].map(([date,temp])=>({date,temp})).sort((a,b)=>a.date.localeCompare(b.date));
+}
+
+function detectTemperatureRise(start,end=null) {
+  const series=cycleTemperatureSeries(start,end);
+  if (series.length<9) return null;
+  const sensitivity=Number(state.settings.forecast.temperatureSensitivity)/100;
+  const threshold=0.30-(0.18*sensitivity);
+  for (let i=6;i<=series.length-3;i++) {
+    const prev=series.slice(i-6,i).map(x=>x.temp);
+    const next=series.slice(i,i+3).map(x=>x.temp);
+    if (next.every(v=>v-median(prev)>=threshold)) return series[i].date;
+  }
+  return null;
+}
+
+function historicalTemperatureDelay(starts) {
+  const delays=[];
+  for (let i=0;i<starts.length-1;i++) {
+    const rise=detectTemperatureRise(starts[i],starts[i+1]);
+    if (!rise) continue;
+    const d=diffDays(rise,starts[i+1]);
+    if (d>=7 && d<=20) delays.push(d);
+  }
+  return median(delays);
+}
+
+function lastElasticBetween(start,end=null) {
+  const dates=Object.keys(state.dayData)
+    .filter(d=>d>=start && (!end || d<end) && state.dayData[d]?.mucus==='elastic')
+    .sort();
+  return dates.at(-1)||null;
+}
+
+function historicalMucusDelay(starts) {
+  const delays=[];
+  for (let i=0;i<starts.length-1;i++) {
+    const d=lastElasticBetween(starts[i],starts[i+1]);
+    if (!d) continue;
+    const delay=diffDays(d,starts[i+1]);
+    if (delay>=5 && delay<=25) delays.push(delay);
+  }
+  return median(delays);
 }
 
 function prediction() {
   const starts=effectiveCycleStarts();
   if (!starts.length) return null;
   const latest=starts.at(-1);
+  const cfg=state.settings.forecast;
   const lengths=[];
   for (let i=1;i<starts.length;i++) {
     const len=diffDays(starts[i-1],starts[i]);
     if (len>=18 && len<=60) lengths.push(len);
   }
+  if (cfg.requireHistory && lengths.length<2) return { insufficient:true, needed:3, have:starts.length };
 
   let centerLength=28;
-  let halfWindow=4;
-  let basis='Vorläufige Schätzung mit breitem Fenster';
-
-  if (lengths.length) {
-    const recent=lengths.slice(-12);
+  let basisParts=[];
+  const recent=lengths.slice(-Number(cfg.historyDepth));
+  if (recent.length) {
     const med=median(recent);
     const deviations=recent.map(v=>Math.abs(v-med));
     const mad=median(deviations) || 1;
     const clipRadius=Math.max(2,2.5*mad);
+    const damp=Number(cfg.outlierDamping)/100;
+    const recentStrength=Number(cfg.recentWeight)/100;
     let weightedSum=0,weightSum=0;
     recent.forEach((value,index)=>{
-      const clipped=Math.max(med-clipRadius,Math.min(med+clipRadius,value));
+      const clipped=clamp(value,med-clipRadius,med+clipRadius);
+      const adjusted=value*(1-damp)+clipped*damp;
       const age=recent.length-1-index;
-      const weight=Math.pow(0.86,age);
-      weightedSum+=clipped*weight;
-      weightSum+=weight;
+      const weight=Math.exp(-age*0.35*recentStrength);
+      weightedSum+=adjusted*weight; weightSum+=weight;
     });
     centerLength=weightedSum/weightSum;
-    let variance=0;
-    recent.forEach((value,index)=>{
-      const clipped=Math.max(med-clipRadius,Math.min(med+clipRadius,value));
-      const age=recent.length-1-index;
-      const weight=Math.pow(0.86,age);
-      variance+=weight*Math.pow(clipped-centerLength,2);
-    });
-    const sd=Math.sqrt(variance/weightSum);
-    if (recent.length===1) halfWindow=3;
-    else if (recent.length<4) halfWindow=Math.max(2,Math.min(4,Math.ceil(sd*1.4)));
-    else halfWindow=Math.max(2,Math.min(4,Math.ceil(sd*1.25)));
-    basis=`Aus ${recent.length+1} persönlichen Zyklusstarts berechnet`;
+    basisParts.push(`${recent.length} Zykluslängen`);
+  } else basisParts.push('vorläufiger 28-Tage-Basiswert');
+
+  const candidates=[{offset:centerLength,weight:1}];
+  const currentDay=diffDays(latest,localDateKey(new Date()))+1;
+  if (currentDay>=centerLength-2) {
+    candidates.push({offset:Math.max(centerLength,currentDay),weight:Number(cfg.currentCycle)/100});
+    if (Number(cfg.currentCycle)>0) basisParts.push('aktueller Zyklus');
   }
 
-  const likely=addDays(latest,Math.round(centerLength));
+  const tempDelay=historicalTemperatureDelay(starts);
+  const currentRise=detectTemperatureRise(latest,null);
+  if (tempDelay && currentRise && Number(cfg.temperatureInfluence)>0) {
+    candidates.push({offset:diffDays(latest,currentRise)+tempDelay,weight:Number(cfg.temperatureInfluence)/100});
+    basisParts.push('Temperaturverlauf');
+  }
+
+  const mucusDelay=historicalMucusDelay(starts);
+  const currentElastic=lastElasticBetween(latest,null);
+  if (mucusDelay && currentElastic && Number(cfg.mucusInfluence)>0) {
+    candidates.push({offset:diffDays(latest,currentElastic)+mucusDelay,weight:Number(cfg.mucusInfluence)/100});
+    basisParts.push('Zervixschleim');
+  }
+
+  const weightSum=candidates.reduce((s,c)=>s+c.weight,0) || 1;
+  centerLength=candidates.reduce((s,c)=>s+c.offset*c.weight,0)/weightSum;
+  const calculatedLikely=addDays(latest,Math.round(centerLength));
+  const today=localDateKey(new Date());
+  const likely=calculatedLikely<today ? today : calculatedLikely;
+  const totalWindow=Number(cfg.windowDays)||5;
+  const half=Math.floor(totalWindow/2);
   return {
     latestStart:latest,
     likely,
-    start:addDays(likely,-halfWindow),
-    end:addDays(likely,halfWindow),
+    start:addDays(likely,-half),
+    end:addDays(likely,totalWindow-half-1),
     centerLength,
-    halfWindow,
-    basis,
+    basis:`Basis: ${[...new Set(basisParts)].join(' · ')}`,
   };
 }
 
 function renderCalendar() {
   const month=state.calendarMonth;
   el('calendarMonthLabel').textContent=formatMonth(month);
-  const grid=el('calendarGrid');
-  grid.innerHTML='';
+  const grid=el('calendarGrid'); grid.innerHTML='';
   const first=new Date(month.getFullYear(),month.getMonth(),1);
   const days=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();
   const mondayOffset=(first.getDay()+6)%7;
   const today=localDateKey(new Date());
   const pred=prediction();
-
-  for (let i=0;i<mondayOffset;i++) {
-    const filler=document.createElement('div'); filler.className='calendar-day empty'; grid.appendChild(filler);
-  }
+  for (let i=0;i<mondayOffset;i++) { const filler=document.createElement('div'); filler.className='calendar-day empty'; grid.appendChild(filler); }
 
   for (let day=1;day<=days;day++) {
     const date=localDateKey(new Date(month.getFullYear(),month.getMonth(),day));
-    const button=document.createElement('button');
-    button.type='button';
-    button.className='calendar-day';
+    const button=document.createElement('button'); button.type='button'; button.className='calendar-day';
     if (date===today) button.classList.add('today');
     if (date>today) button.classList.add('future');
-
     const bleeding=state.dayData[date]?.bleeding;
     if (bleeding) button.classList.add(`bleeding-${bleeding}`);
-    else if (pred && date>=pred.start && date<=pred.end) {
-      button.classList.add(date===pred.likely?'predicted-likely':'predicted');
-    }
-
+    else if (pred && !pred.insufficient && date>=pred.start && date<=pred.end) button.classList.add(date===pred.likely?'predicted-likely':'predicted');
     const hasMeasurement=measurementsForDate(date).length>0;
     button.innerHTML=`<span class="day-number">${day}</span><span class="measurement-state ${hasMeasurement?'present':'missing'}"></span>`;
-    button.addEventListener('click',()=>openDayDialog(date));
-    grid.appendChild(button);
+    button.addEventListener('click',()=>openDayDialog(date)); grid.appendChild(button);
   }
 
   const summary=el('predictionSummary');
-  if (!pred) {
-    summary.textContent='Noch keine Periodenprognose: Lege zuerst einen Zyklusstart oder einen ersten Blutungstag fest.';
-  } else {
-    summary.innerHTML=`<strong>Nächste Periode:</strong> ${formatShortDate(pred.start)}–${formatShortDate(pred.end)} · wahrscheinlichster Tag <strong>${formatShortDate(pred.likely)}</strong><br><span class="muted">${pred.basis}</span>`;
-  }
+  if (!pred) summary.textContent='Noch keine Periodenprognose: Lege zuerst einen Zyklusstart oder einen ersten Blutungstag fest.';
+  else if (pred.insufficient) summary.textContent=`Prognose ausgeblendet: Für die gewählte Einstellung werden mindestens ${pred.needed} Zyklusstarts benötigt. Aktuell vorhanden: ${pred.have}.`;
+  else summary.innerHTML=`<strong>Nächste Periode:</strong> ${formatShortDate(pred.start)}–${formatShortDate(pred.end)} · wahrscheinlichster Tag <strong>${formatShortDate(pred.likely)}</strong><br><span class="muted">${pred.basis}</span>`;
 }
 
 function renderHistory() {
@@ -559,9 +671,9 @@ function renderHistory() {
   el('historyEmpty').classList.toggle('hidden', sorted.length>0);
   sorted.forEach(m => {
     const row=document.createElement('div'); row.className='measurement-row';
-    const zt=cycleDayFor(m.date);
-    const mucus=m.mucus?`<span class="mucus-pill ${m.mucus}">${mucusLabel(m.mucus)}</span>`:'';
-    row.innerHTML=`<div class="measurement-main"><strong>${tempLabel(m.temperature)}</strong><small>${formatDate(m.date)} · ${m.time.slice(0,5)} Uhr${zt?` · ZT ${zt}`:''}${m.source==='OT30'?' · OT30':''}</small>${mucus}</div><div class="measurement-actions"><button data-edit="${m.id}" aria-label="Bearbeiten">✎</button><button data-delete="${m.id}" aria-label="Löschen">×</button></div>`;
+    const zt=cycleDayFor(m.date); const mucus=mucusForDate(m.date);
+    const mucusPill=mucus?`<span class="mucus-pill ${mucus}">${mucusLabel(mucus)}</span>`:'';
+    row.innerHTML=`<div class="measurement-main"><strong>${tempLabel(m.temperature)}</strong><small>${formatDate(m.date)} · ${m.time.slice(0,5)} Uhr${zt?` · ZT ${zt}`:''}${m.source==='OT30'?' · OT30':''}</small>${mucusPill}</div><div class="measurement-actions"><button data-edit="${m.id}" aria-label="Bearbeiten">✎</button><button data-delete="${m.id}" aria-label="Löschen">×</button></div>`;
     list.appendChild(row);
   });
   list.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>openMeasurementDialog(b.dataset.edit)));
@@ -574,8 +686,7 @@ function renderCycles() {
   if (!starts.length) { list.innerHTML='<div class="hint">Keine zusätzlichen manuellen Zyklusstarts gespeichert.</div>'; return; }
   starts.forEach(s=>{
     const row=document.createElement('div'); row.className='cycle-row';
-    row.innerHTML=`<span>${formatDate(s)}</span><button data-cycle-delete="${s}" aria-label="Zyklusstart löschen">Löschen</button>`;
-    list.appendChild(row);
+    row.innerHTML=`<span>${formatDate(s)}</span><button data-cycle-delete="${s}" aria-label="Zyklusstart löschen">Löschen</button>`; list.appendChild(row);
   });
   list.querySelectorAll('[data-cycle-delete]').forEach(b=>b.addEventListener('click',()=>{
     state.cycleStarts=state.cycleStarts.filter(x=>x!==b.dataset.cycleDelete); persist(); renderAll();
@@ -584,10 +695,7 @@ function renderCycles() {
 
 function currentMonthMeasurements() {
   const now=new Date();
-  return state.measurements.filter(m=>{
-    const d=measurementDate(m);
-    return d.getFullYear()===now.getFullYear() && d.getMonth()===now.getMonth();
-  });
+  return state.measurements.filter(m=>{ const d=measurementDate(m); return d.getFullYear()===now.getFullYear() && d.getMonth()===now.getMonth(); });
 }
 
 function renderStats() {
@@ -597,20 +705,144 @@ function renderStats() {
   el('statCycle').textContent=cycleDayFor(localDateKey(new Date())) || (latest ? cycleDayFor(latest.date) || '–' : '–');
 }
 
+function themeValue(key) {
+  if (state.settings.theme==='custom') {
+    const root=getComputedStyle(document.documentElement);
+    if (key==='dark') return root.getPropertyValue('--primary-dark').trim() || '#4f7550';
+  }
+  return (THEME_PRESETS[state.settings.theme] || THEME_PRESETS.sage)[key] || THEME_PRESETS.sage[key];
+}
+
+function hexToRgb(hex) {
+  const clean=String(hex).replace('#','');
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return {r:168,g:195,b:160};
+  return {r:parseInt(clean.slice(0,2),16),g:parseInt(clean.slice(2,4),16),b:parseInt(clean.slice(4,6),16)};
+}
+function rgbToHex({r,g,b}) { return '#'+[r,g,b].map(v=>clamp(Math.round(v),0,255).toString(16).padStart(2,'0')).join(''); }
+function mixHex(a,b,t) {
+  const A=hexToRgb(a),B=hexToRgb(b);
+  return rgbToHex({r:A.r+(B.r-A.r)*t,g:A.g+(B.g-A.g)*t,b:A.b+(B.b-A.b)*t});
+}
+
+function applyTheme() {
+  const root=document.documentElement;
+  let theme=THEME_PRESETS[state.settings.theme] || THEME_PRESETS.sage;
+  if (state.settings.theme==='custom' && state.settings.customAccent) {
+    const primary=state.settings.customAccent;
+    theme={...THEME_PRESETS.sage,primary,dark:mixHex(primary,'#1f2a22',0.45),soft:mixHex(primary,'#ffffff',0.72),bg:mixHex(primary,'#ffffff',0.90),line:mixHex(primary,'#ffffff',0.78)};
+  }
+  root.style.setProperty('--bg',theme.bg);
+  root.style.setProperty('--surface-2',theme.soft);
+  root.style.setProperty('--primary',theme.primary);
+  root.style.setProperty('--primary-dark',theme.dark);
+  root.style.setProperty('--primary-soft',theme.soft);
+  root.style.setProperty('--text',theme.text);
+  root.style.setProperty('--muted',theme.muted);
+  root.style.setProperty('--line',theme.line);
+  root.style.setProperty('--point-border',state.settings.colors.pointBorder);
+  root.style.setProperty('--point-neutral',state.settings.colors.pointNeutral);
+  root.style.setProperty('--creamy',state.settings.colors.creamy);
+  root.style.setProperty('--elastic',state.settings.colors.elastic);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',theme.primary);
+}
+
+function applyPreset(key) {
+  const p=THEME_PRESETS[key]; if (!p) return;
+  state.settings.theme=key;
+  state.settings.paletteAdjusted=false;
+  state.settings.colors={pointBorder:p.pointBorder,pointNeutral:p.pointNeutral,creamy:p.creamy,elastic:p.elastic};
+  persist(); applyTheme(); renderAll(); toast(`${p.name} aktiviert.`);
+}
+
+function renderThemePresets() {
+  const box=el('themePresets'); box.innerHTML='';
+  Object.entries(THEME_PRESETS).forEach(([key,p])=>{
+    const b=document.createElement('button'); b.type='button'; b.className=`theme-preset ${state.settings.theme===key?'active':''}`;
+    b.innerHTML=`<i class="theme-swatch" style="--swatch-main:${p.primary};--swatch-dark:${p.dark}"></i><span>${p.name}</span>`;
+    b.addEventListener('click',()=>applyPreset(key)); box.appendChild(b);
+  });
+  const baseName=state.settings.theme==='custom'?'Eigene Farbe':(THEME_PRESETS[state.settings.theme]?.name||'Salbei');
+  el('themeStatus').textContent=state.settings.paletteAdjusted && state.settings.theme!=='custom' ? `${baseName} · angepasst` : baseName;
+}
+
+function positionDefaultMarkers() {
+  document.querySelectorAll('.range-with-default').forEach(wrap=>{
+    const input=wrap.querySelector('input[type="range"]'); if (!input) return;
+    const min=Number(input.min),max=Number(input.max),def=Number(input.dataset.default);
+    const pct=((def-min)/(max-min))*100;
+    wrap.style.setProperty('--default-left',`${pct}%`);
+  });
+}
+
+function drawSettingsPreview() {
+  const svg=el('settingsPreview'); if (!svg) return;
+  svg.innerHTML='';
+  const colors=chartColors();
+  const W=320,H=92,L=8,R=8,T=8,B=12;
+  const visible=Number(state.settings.visibleDays);
+  const sample=[36.42,36.38,36.31,36.36,36.29,36.33,36.35,36.32,36.45,36.62,36.69,36.66,36.72,36.70,36.67,36.73,36.68,36.71,36.65,36.69,36.64,36.70,36.67,36.68,36.65,36.63,36.67,36.61,36.66,36.62,36.64,36.60,36.63,36.59,36.61,36.58,36.60,36.57,36.59,36.56];
+  const shown=sample.slice(0,Math.min(sample.length,visible));
+  const x=(i)=>L+i*((W-L-R)/Math.max(1,shown.length-1));
+  const y=(v)=>T+(37.1-v)/(37.1-36.1)*(H-T-B);
+  svg.appendChild(svgEl('rect',{x:0,y:0,width:Math.max(22,(W/visible)*3),height:H-B,fill:'#f8cbd5',opacity:'.65'}));
+  for(let i=0;i<4;i++){ const yy=T+i*((H-T-B)/3); svg.appendChild(svgEl('line',{x1:L,y1:yy,x2:W-R,y2:yy,stroke:'#dfe5df','stroke-width':'1'})); }
+  const path=svgEl('path',{fill:'none',stroke:colors.curve,'stroke-width':'3','stroke-linecap':'round','stroke-linejoin':'round'});
+  path.setAttribute('d',shown.map((v,i)=>`${i?'L':'M'} ${x(i)} ${y(v)}`).join(' ')); svg.appendChild(path);
+  shown.forEach((v,i)=>{
+    const type=i===4?'creamy':i===9?'elastic':null;
+    const fill=type==='creamy'?colors.creamy:type==='elastic'?colors.elastic:colors.neutral;
+    svg.appendChild(svgEl('circle',{cx:x(i),cy:y(v),r:String(Math.max(2.5,Number(state.settings.pointSize)*0.58)),fill,stroke:colors.border,'stroke-width':'2.5'}));
+  });
+}
+
+function renderForecastControls() {
+  const f=state.settings.forecast;
+  const map=[
+    ['forecastRecentWeight','recentWeight',v=>`${v} %`],
+    ['forecastHistoryDepth','historyDepth',v=>`${v} Zyklen`],
+    ['forecastOutlierDamping','outlierDamping',v=>`${v} %`],
+    ['forecastCurrentCycle','currentCycle',v=>`${v} %`],
+    ['forecastTemperatureInfluence','temperatureInfluence',v=>`${v} %`],
+    ['forecastTemperatureSensitivity','temperatureSensitivity',v=>`${v} %`],
+    ['forecastMucusInfluence','mucusInfluence',v=>`${v} %`],
+    ['forecastWindowDays','windowDays',v=>`${v} Tage`],
+  ];
+  map.forEach(([id,key,fmt])=>{
+    el(id).value=f[key]; el(`${id}Value`).textContent=fmt(f[key]);
+  });
+  el('forecastRequireHistory').checked=Boolean(f.requireHistory);
+}
+
+function renderAppInfo() {
+  const mucusDays=Object.values(state.dayData).filter(v=>v?.mucus).length;
+  const bleedingDays=Object.values(state.dayData).filter(v=>v?.bleeding).length;
+  el('infoMeasurements').textContent=state.measurements.length;
+  el('infoMucusDays').textContent=mucusDays;
+  el('infoBleedingDays').textContent=bleedingDays;
+  el('infoCycles').textContent=effectiveCycleStarts().length;
+  const bytes=new Blob([localStorage.getItem(STORAGE_KEY)||'']).size;
+  el('infoStorage').textContent=bytes<1024?`${bytes} B`:`${(bytes/1024).toFixed(1).replace('.',',')} KB`;
+  el('infoLastSync').textContent=state.lastSync?new Date(state.lastSync).toLocaleString('de-DE'):'–';
+  el('infoLastBackup').textContent=state.settings.lastBackup?new Date(state.settings.lastBackup).toLocaleString('de-DE'):'–';
+}
+
 function renderSettings() {
   el('yMinInput').value=state.settings.yMin;
   el('yMaxInput').value=state.settings.yMax;
+  el('visibleDays').value=state.settings.visibleDays;
+  el('visibleDaysValue').textContent=`${state.settings.visibleDays} Tage`;
+  el('pointSize').value=state.settings.pointSize;
+  el('pointSizeValue').textContent=`${state.settings.pointSize} px`;
+  el('pointBorderColor').value=state.settings.colors.pointBorder;
+  el('pointNeutralColor').value=state.settings.colors.pointNeutral;
+  el('pointCreamyColor').value=state.settings.colors.creamy;
+  el('pointElasticColor').value=state.settings.colors.elastic;
+  el('customAccent').value=state.settings.customAccent || (THEME_PRESETS[state.settings.theme]?.primary || '#a8c3a0');
+  renderThemePresets(); renderForecastControls(); positionDefaultMarkers(); drawSettingsPreview(); renderAppInfo();
 }
 
 function renderAll() {
-  renderLatest();
-  renderContinuousChart();
-  renderCalendar();
-  renderHistory();
-  renderCycles();
-  renderStats();
-  renderSettings();
-  setSyncText();
+  applyTheme(); renderLatest(); renderContinuousChart(); renderCalendar(); renderHistory(); renderCycles(); renderStats(); renderSettings(); setSyncText();
 }
 
 function toast(message) {
@@ -618,16 +850,18 @@ function toast(message) {
   clearTimeout(t._timer); t._timer=setTimeout(()=>t.classList.add('hidden'),2800);
 }
 
-function openMeasurementDialog(id=null, presetDate=null) {
+function openMeasurementDialog(id=null, presetDate=null, returnToDay=false) {
   const dlg=el('measurementDialog');
   const m=id ? state.measurements.find(x=>x.id===id) : null;
-  el('measurementDialogTitle').textContent=m?'Messung bearbeiten':'Messung hinzufügen';
+  const date=m?.date||presetDate||localDateKey(new Date());
+  state.returnToDayDate=returnToDay?date:null;
+  el('measurementDialogTitle').textContent=m?'Messung bearbeiten':'Eintrag hinzufügen';
   el('measurementId').value=m?.id||'';
   const now=new Date();
-  el('measurementDate').value=m?.date||presetDate||localDateKey(now);
+  el('measurementDate').value=date;
   el('measurementTime').value=(m?.time||now.toTimeString().slice(0,8));
   el('measurementTemperature').value=m?.temperature??'';
-  el('measurementMucus').value=m?.mucus||'';
+  el('measurementMucus').value=mucusForDate(date)||'';
   dlg.showModal();
 }
 
@@ -636,33 +870,43 @@ function openDayDialog(dateStr) {
   el('dayDate').value=dateStr;
   el('dayDialogTitle').textContent=formatDate(dateStr,{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'});
   el('dayBleeding').value=state.dayData[dateStr]?.bleeding||'';
-  const items=measurementsForDate(dateStr);
-  const container=el('dayMeasurements');
-  container.innerHTML='';
+  el('dayMucus').value=state.dayData[dateStr]?.mucus||'';
+  const items=measurementsForDate(dateStr); const container=el('dayMeasurements'); container.innerHTML='';
   el('dayNoMeasurement').classList.toggle('hidden',items.length>0);
   items.forEach(m=>{
     const row=document.createElement('div'); row.className='day-measurement-row';
-    row.innerHTML=`<div><strong>${tempLabel(m.temperature)}</strong><small>${m.time.slice(0,5)} Uhr</small></div><select data-day-mucus="${m.id}" aria-label="Zervixschleim für ${m.time.slice(0,5)}"><option value="">Keine Angabe</option><option value="creamy">Cremig</option><option value="elastic">Elastisch</option></select>`;
-    row.querySelector('select').value=m.mucus||'';
+    row.innerHTML=`<div><strong>${tempLabel(m.temperature)}</strong><small>${m.time.slice(0,5)} Uhr${m.source==='OT30'?' · OT30':''}</small></div><button type="button" data-day-edit="${m.id}" aria-label="Temperatur bearbeiten">✎</button>`;
     container.appendChild(row);
   });
+  container.querySelectorAll('[data-day-edit]').forEach(b=>b.addEventListener('click',()=>{
+    saveDayDialog({silent:true});
+    dlg.close();
+    openMeasurementDialog(b.dataset.dayEdit,dateStr,true);
+  }));
   dlg.showModal();
 }
 
-function saveDayDialog() {
-  const date=el('dayDate').value;
-  const bleeding=el('dayBleeding').value;
-  if (bleeding) state.dayData[date]={ bleeding };
-  else delete state.dayData[date];
-
-  document.querySelectorAll('[data-day-mucus]').forEach(select=>{
-    const m=state.measurements.find(x=>x.id===select.dataset.dayMucus);
-    if (m) m.mucus=['creamy','elastic'].includes(select.value)?select.value:null;
-  });
-  persist();
-  renderAll();
-  toast('Tag gespeichert.');
+function setDayData(date,{bleeding=null,mucus=null}) {
+  const next={};
+  if (['light','medium','heavy'].includes(bleeding)) next.bleeding=bleeding;
+  if (['creamy','elastic'].includes(mucus)) next.mucus=mucus;
+  if (Object.keys(next).length) state.dayData[date]=next; else delete state.dayData[date];
 }
+
+function saveDayDialog({silent=false}={}) {
+  const date=el('dayDate').value;
+  setDayData(date,{bleeding:el('dayBleeding').value||null,mucus:el('dayMucus').value||null});
+  persist(); renderAll(); if (!silent) toast('Tag gespeichert.'); return true;
+}
+
+function closeMeasurementDialog() {
+  const returnDate=state.returnToDayDate;
+  state.returnToDayDate=null;
+  el('measurementDialog').close();
+  if (returnDate) setTimeout(()=>openDayDialog(returnDate),80);
+}
+
+function closeDayDialog() { el('dayDialog').close(); }
 
 function deleteMeasurement(id) {
   const m=state.measurements.find(x=>x.id===id); if (!m) return;
@@ -672,21 +916,34 @@ function deleteMeasurement(id) {
 
 function saveManualMeasurement() {
   const id=el('measurementId').value;
-  const m=normalizeMeasurement({
-    id:id||undefined,
-    date:el('measurementDate').value,
-    time:el('measurementTime').value,
-    temperature:el('measurementTemperature').value,
-    mucus:el('measurementMucus').value||null,
-    source:id ? (state.measurements.find(x=>x.id===id)?.source||'manual') : 'manual'
-  });
-  if (!m.date || !m.time || !Number.isFinite(m.temperature)) return;
-  if (id) {
-    const idx=state.measurements.findIndex(x=>x.id===id); if (idx>=0) state.measurements[idx]=m;
-  } else {
-    if (!upsertMeasurement(m)) { toast('Diese Messung ist bereits vorhanden.'); return; }
+  const date=el('measurementDate').value;
+  const timeRaw=el('measurementTime').value;
+  const tempRaw=String(el('measurementTemperature').value||'').trim();
+  const mucus=el('measurementMucus').value||null;
+  if (!isDateKey(date)) { toast('Bitte ein Datum wählen.'); return false; }
+  if (!tempRaw && !mucus) { toast('Bitte Temperatur oder Zervixschleim eintragen.'); return false; }
+
+  // Zervixschleim ist Tagesinformation und kann ohne Temperatur existieren.
+  const existingDay=state.dayData[date]||{};
+  setDayData(date,{bleeding:existingDay.bleeding||null,mucus});
+
+  if (id && !tempRaw) {
+    // Temperatur bewusst entfernt: Tagesinformation bleibt erhalten.
+    state.measurements=state.measurements.filter(x=>x.id!==id);
+  } else if (tempRaw) {
+    const temp=Number(tempRaw.replace(',','.'));
+    if (!Number.isFinite(temp)) { toast('Bitte eine gültige Temperatur eingeben.'); return false; }
+    const time=(timeRaw||'00:00:00');
+    const m=normalizeMeasurement({
+      id:id||undefined,date,time,temperature:temp,
+      source:id ? (state.measurements.find(x=>x.id===id)?.source||'manual') : 'manual'
+    });
+    if (id) {
+      const idx=state.measurements.findIndex(x=>x.id===id); if (idx>=0) state.measurements[idx]=m;
+    } else if (!upsertMeasurement(m)) { toast('Diese Messung ist bereits vorhanden.'); return false; }
   }
-  state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); persist(); renderAll();
+
+  state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); persist(); renderAll(); return true;
 }
 
 function addCycleStart(dateStr) {
@@ -696,32 +953,33 @@ function addCycleStart(dateStr) {
 }
 
 function download(filename, content, type) {
-  const blob=new Blob([content],{type});
-  const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const blob=new Blob([content],{type}); const url=URL.createObjectURL(blob); const a=document.createElement('a');
+  a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
 function exportBackup() {
-  const payload={version:2,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings};
-  download(`ot30-backup-v2-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
+  state.settings.lastBackup=new Date().toISOString(); persist(); renderAppInfo();
+  const payload={version:3,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  download(`ot30-backup-v3-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
 }
+
+function csvCell(v) { return String(v??'').replaceAll(';',',').replaceAll('\n',' '); }
 
 function exportCsv() {
   const rows=['Datum;Uhrzeit;Temperatur_C;Zyklustag;Zervixschleim;Blutung;Zyklusstart;Quelle'];
   const dates=[...new Set([...state.measurements.map(m=>m.date),...Object.keys(state.dayData),...state.cycleStarts])].sort();
   for (const date of dates) {
     const measurements=measurementsForDate(date);
+    const mucus=mucusLabel(mucusForDate(date));
     const bleeding=bleedingLabel(state.dayData[date]?.bleeding);
     const isManualStart=state.cycleStarts.includes(date)?'ja':'';
     if (measurements.length) {
-      measurements.forEach(m=>rows.push([
-        date,m.time,Number(m.temperature).toFixed(2).replace('.',','),cycleDayFor(date)||'',mucusLabel(m.mucus),
-        state.dayData[date]?.bleeding?bleeding:'',isManualStart,m.source||''
-      ].join(';')));
+      measurements.forEach(m=>rows.push([date,m.time,Number(m.temperature).toFixed(2).replace('.',','),cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,m.source||''].map(csvCell).join(';')));
     } else {
-      rows.push([date,'','','','',state.dayData[date]?.bleeding?bleeding:'',isManualStart,''].join(';'));
+      rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v2-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v3-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeMucusImport(value) {
@@ -730,7 +988,6 @@ function normalizeMucusImport(value) {
   if (['elastisch','elastic'].includes(v)) return 'elastic';
   return null;
 }
-
 function normalizeBleedingImport(value) {
   const v=String(value||'').trim().toLowerCase();
   if (['leicht','light'].includes(v)) return 'light';
@@ -747,7 +1004,8 @@ async function importFile(file) {
     state.measurements=payload.measurements.map(normalizeMeasurement).filter(m=>isDateKey(m.date)&&Number.isFinite(m.temperature));
     state.cycleStarts=Array.isArray(payload.cycleStarts)?payload.cycleStarts.filter(isDateKey):[];
     state.dayData=normalizeDayData(payload.dayData||{});
-    state.settings={...state.settings,...(payload.settings||{})};
+    for (const m of state.measurements) if (m.mucus && !state.dayData[m.date]?.mucus) state.dayData[m.date]={...(state.dayData[m.date]||{}),mucus:m.mucus};
+    state.settings=mergeSettings(payload.settings||{}); state.lastSync=payload.lastSync||state.lastSync;
     persist(); renderAll(); toast('Backup importiert.'); return;
   }
 
@@ -755,54 +1013,61 @@ async function importFile(file) {
   if (lines.length<2) throw new Error('CSV enthält keine Daten');
   const sep=lines[0].includes(';')?';':',';
   const headers=lines[0].split(sep).map(h=>h.trim().toLowerCase());
-  const col = name => headers.indexOf(name);
-  const dateIdx=col('datum')>=0?col('datum'):0;
-  const timeIdx=col('uhrzeit')>=0?col('uhrzeit'):1;
-  const tempIdx=col('temperatur_c')>=0?col('temperatur_c'):2;
-  const mucusIdx=col('zervixschleim');
-  const bleedingIdx=col('blutung');
-  const cycleIdx=col('zyklusstart');
-  const sourceIdx=col('quelle');
+  const col=name=>headers.indexOf(name);
+  const dateIdx=col('datum')>=0?col('datum'):0, timeIdx=col('uhrzeit')>=0?col('uhrzeit'):1, tempIdx=col('temperatur_c')>=0?col('temperatur_c'):2;
+  const mucusIdx=col('zervixschleim'), bleedingIdx=col('blutung'), cycleIdx=col('zyklusstart'), sourceIdx=col('quelle');
   let added=0;
-
   for (const line of lines.slice(1)) {
     if (!line.trim()) continue;
-    const cols=line.split(sep);
-    const date=(cols[dateIdx]||'').trim();
-    if (!isDateKey(date)) continue;
-
+    const cols=line.split(sep); const date=(cols[dateIdx]||'').trim(); if (!isDateKey(date)) continue;
     const bleeding=bleedingIdx>=0?normalizeBleedingImport(cols[bleedingIdx]):null;
-    if (bleeding) state.dayData[date]={bleeding};
+    const mucus=mucusIdx>=0?normalizeMucusImport(cols[mucusIdx]):null;
+    if (bleeding || mucus) setDayData(date,{bleeding,mucus});
     if (cycleIdx>=0 && /^(ja|yes|1|true)$/i.test((cols[cycleIdx]||'').trim()) && !state.cycleStarts.includes(date)) state.cycleStarts.push(date);
-
-    const tempRaw=tempIdx>=0?(cols[tempIdx]||'').trim():'';
-    const temp=Number(String(tempRaw).replace(',','.'));
+    const tempRaw=tempIdx>=0?(cols[tempIdx]||'').trim():''; const temp=Number(String(tempRaw).replace(',','.'));
     if (tempRaw && Number.isFinite(temp)) {
       const time=(timeIdx>=0?(cols[timeIdx]||'00:00:00'):'00:00:00').trim()||'00:00:00';
-      const mucus=mucusIdx>=0?normalizeMucusImport(cols[mucusIdx]):null;
       const source=sourceIdx>=0?(cols[sourceIdx]||'import').trim()||'import':'import';
-      if (upsertMeasurement({date,time,temperature:temp,mucus,source})) added++;
+      if (upsertMeasurement({date,time,temperature:temp,source})) added++;
     }
   }
-  state.cycleStarts.sort(); persist(); renderAll(); toast(`${added} Messungen importiert.`);
+  state.cycleStarts.sort(); persist(); renderAll(); toast(`${added} Temperaturmessungen importiert.`);
 }
 
 function navTo(view) {
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===`view-${view}`));
   document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
   el('pageTitle').textContent=document.querySelector(`#view-${view}`).dataset.title;
-  if (view==='calendar') {
-    const now=new Date(); state.calendarMonth=new Date(now.getFullYear(),now.getMonth(),1); renderCalendar();
-  }
+  if (view==='calendar') { const now=new Date(); state.calendarMonth=new Date(now.getFullYear(),now.getMonth(),1); renderCalendar(); }
+  if (view==='settings') renderSettings();
   window.scrollTo({top:0,behavior:'smooth'});
 }
 
 function jumpChartToMonth(value) {
   if (!value || !state.chartStartDate) return;
-  const [y,m]=value.split('-').map(Number);
-  const target=`${y}-${String(m).padStart(2,'0')}-01`;
+  const [y,m]=value.split('-').map(Number); const target=`${y}-${String(m).padStart(2,'0')}-01`;
   const offsetDays=Math.max(0,diffDays(state.chartStartDate,target));
   el('chartScroll').scrollTo({left:Math.max(0,offsetDays*state.chartDaySpacing-24),behavior:'smooth'});
+}
+
+function updateDisplaySetting(id,key,formatter) {
+  const input=el(id); const value=Number(input.value); state.settings[key]=value;
+  el(`${id}Value`).textContent=formatter(value); persist(); renderContinuousChart(); drawSettingsPreview();
+}
+
+function updateColorSetting(inputId,key) {
+  state.settings.colors[key]=el(inputId).value;
+  state.settings.paletteAdjusted=true;
+  persist(); applyTheme(); renderContinuousChart(); drawSettingsPreview(); renderThemePresets();
+}
+
+function updateForecastSetting(id,key,formatter) {
+  const value=Number(el(id).value); state.settings.forecast[key]=value; el(`${id}Value`).textContent=formatter(value);
+  persist(); renderCalendar();
+}
+
+function resetForecastSettings() {
+  state.settings.forecast=structuredCloneSafe(DEFAULT_SETTINGS.forecast); persist(); renderAll(); toast('Prognose-Einstellungen auf Standard zurückgesetzt.');
 }
 
 function wireUi() {
@@ -814,16 +1079,63 @@ function wireUi() {
   el('calendarPrevMonth').addEventListener('click',()=>{ state.calendarMonth=new Date(state.calendarMonth.getFullYear(),state.calendarMonth.getMonth()-1,1); renderCalendar(); });
   el('calendarNextMonth').addEventListener('click',()=>{ state.calendarMonth=new Date(state.calendarMonth.getFullYear(),state.calendarMonth.getMonth()+1,1); renderCalendar(); });
   el('addMeasurement').addEventListener('click',()=>openMeasurementDialog());
-  el('measurementForm').addEventListener('submit',e=>{ if (e.submitter?.value==='cancel') return; e.preventDefault(); saveManualMeasurement(); el('measurementDialog').close(); });
-  el('dayForm').addEventListener('submit',e=>{ if (e.submitter?.value==='cancel') return; e.preventDefault(); saveDayDialog(); el('dayDialog').close(); });
-  el('addDayMeasurement').addEventListener('click',()=>{ const date=el('dayDate').value; el('dayDialog').close(); openMeasurementDialog(null,date); });
+
+  // V3: Cancel/X sind echte Buttons und werden niemals durch Formularvalidierung blockiert.
+  el('measurementClose').addEventListener('click',closeMeasurementDialog);
+  el('measurementCancel').addEventListener('click',closeMeasurementDialog);
+  el('dayClose').addEventListener('click',closeDayDialog);
+  el('dayCancel').addEventListener('click',closeDayDialog);
+  el('measurementDialog').addEventListener('cancel',e=>{ e.preventDefault(); closeMeasurementDialog(); });
+  el('dayDialog').addEventListener('cancel',e=>{ e.preventDefault(); closeDayDialog(); });
+
+  el('measurementForm').addEventListener('submit',e=>{
+    e.preventDefault();
+    if (saveManualMeasurement()) closeMeasurementDialog();
+  });
+  el('dayForm').addEventListener('submit',e=>{ e.preventDefault(); if (saveDayDialog()) closeDayDialog(); });
+  el('addDayMeasurement').addEventListener('click',()=>{
+    const date=el('dayDate').value;
+    saveDayDialog({silent:true});
+    el('dayDialog').close();
+    openMeasurementDialog(null,date,true);
+  });
+
   el('addCycleStart').addEventListener('click',()=>addCycleStart(el('cycleStartInput').value));
-  el('saveRange').addEventListener('click',()=>{ const min=Number(el('yMinInput').value),max=Number(el('yMaxInput').value); if (!Number.isFinite(min)||!Number.isFinite(max)||min>=max) return toast('Bitte einen gültigen Temperaturbereich eingeben.'); state.settings.yMin=min;state.settings.yMax=max;persist();renderAll();toast('Diagrammbereich gespeichert.'); });
+  el('saveRange').addEventListener('click',()=>{
+    const min=Number(el('yMinInput').value),max=Number(el('yMaxInput').value);
+    if (!Number.isFinite(min)||!Number.isFinite(max)||min>=max) return toast('Bitte einen gültigen Temperaturbereich eingeben.');
+    state.settings.yMin=min; state.settings.yMax=max; persist(); renderAll(); toast('Diagrammbereich gespeichert.');
+  });
+
+  el('visibleDays').addEventListener('input',()=>updateDisplaySetting('visibleDays','visibleDays',v=>`${v} Tage`));
+  el('pointSize').addEventListener('input',()=>updateDisplaySetting('pointSize','pointSize',v=>`${v} px`));
+  el('pointBorderColor').addEventListener('input',()=>updateColorSetting('pointBorderColor','pointBorder'));
+  el('pointNeutralColor').addEventListener('input',()=>updateColorSetting('pointNeutralColor','pointNeutral'));
+  el('pointCreamyColor').addEventListener('input',()=>updateColorSetting('pointCreamyColor','creamy'));
+  el('pointElasticColor').addEventListener('input',()=>updateColorSetting('pointElasticColor','elastic'));
+  el('customAccent').addEventListener('input',()=>{
+    state.settings.theme='custom'; state.settings.paletteAdjusted=false; state.settings.customAccent=el('customAccent').value; persist(); applyTheme(); renderAll();
+  });
+
+  [
+    ['forecastRecentWeight','recentWeight',v=>`${v} %`],
+    ['forecastHistoryDepth','historyDepth',v=>`${v} Zyklen`],
+    ['forecastOutlierDamping','outlierDamping',v=>`${v} %`],
+    ['forecastCurrentCycle','currentCycle',v=>`${v} %`],
+    ['forecastTemperatureInfluence','temperatureInfluence',v=>`${v} %`],
+    ['forecastTemperatureSensitivity','temperatureSensitivity',v=>`${v} %`],
+    ['forecastMucusInfluence','mucusInfluence',v=>`${v} %`],
+    ['forecastWindowDays','windowDays',v=>`${v} Tage`],
+  ].forEach(([id,key,fmt])=>el(id).addEventListener('input',()=>updateForecastSetting(id,key,fmt)));
+  el('forecastRequireHistory').addEventListener('change',()=>{ state.settings.forecast.requireHistory=el('forecastRequireHistory').checked; persist(); renderCalendar(); });
+  el('resetForecast').addEventListener('click',resetForecastSettings);
+
   el('exportBackup').addEventListener('click',exportBackup);
   el('exportCsv').addEventListener('click',exportCsv);
   el('importFile').addEventListener('change',async e=>{ try { if (e.target.files[0]) await importFile(e.target.files[0]); } catch(err){ console.error(err); toast('Import fehlgeschlagen.'); } e.target.value=''; });
   el('forgetDevice').addEventListener('click',()=>{ state.device=null; if (state.reconnectTimer) clearTimeout(state.reconnectTimer); toast('Lokale Geräteauswahl gelöscht. Browser-Berechtigungen können weiterhin bestehen.'); });
   document.addEventListener('visibilitychange',()=>{ if (document.visibilityState==='visible' && state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{}); });
+  window.addEventListener('resize',()=>{ clearTimeout(state._resizeTimer); state._resizeTimer=setTimeout(()=>{ renderContinuousChart(); drawSettingsPreview(); },120); });
 }
 
 async function init() {
