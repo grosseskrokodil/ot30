@@ -1,0 +1,9 @@
+{
+  "name": "OT30 Basaltemperatur",
+  "short_name": "Basal",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4faf6",
+  "theme_color": "#e8f7ed",
+  "description": "Private lokale Basaltemperatur-Auswertung für Beurer OT30."
+}

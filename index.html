@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#e8f7ed" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Basaltemperatur</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">OT30 Basaltemperatur</p>
+        <h1 id="pageTitle">Heute</h1>
+      </div>
+      <button id="connectionPill" class="status-pill status-offline" type="button" aria-label="Bluetooth-Verbindung">
+        <span class="status-dot"></span>
+        <span id="connectionText">Nicht verbunden</span>
+      </button>
+    </header>
+
+    <main>
+      <section id="view-today" class="view active" data-title="Heute">
+        <div class="hero-card card">
+          <div class="hero-row">
+            <div>
+              <div class="muted">Letzte Messung</div>
+              <div class="temperature" id="latestTemperature">–</div>
+              <div class="measurement-meta" id="latestMeta">Noch keine Messung gespeichert</div>
+            </div>
+            <div class="cycle-badge" id="cycleBadge">ZT –</div>
+          </div>
+
+          <div id="syncMessage" class="sync-message">Beim Öffnen wird automatisch versucht, das OT30 wiederzuverbinden.</div>
+
+          <div class="hero-actions">
+            <button id="connectButton" class="primary-button" type="button">OT30 verbinden</button>
+            <button id="cycleStartQuick" class="secondary-button" type="button">1. Zyklustag setzen</button>
+          </div>
+        </div>
+
+        <div class="card month-card">
+          <div class="section-head">
+            <div>
+              <div class="muted">Monatsverlauf</div>
+              <h2 id="monthLabel">–</h2>
+            </div>
+            <div class="month-controls">
+              <button class="icon-button" id="prevMonth" type="button" aria-label="Vorheriger Monat">‹</button>
+              <button class="icon-button" id="nextMonth" type="button" aria-label="Nächster Monat">›</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <svg id="temperatureChart" viewBox="0 0 720 360" role="img" aria-label="Temperaturverlauf"></svg>
+            <div id="chartEmpty" class="chart-empty">Für diesen Monat liegen noch keine Messungen vor.</div>
+            <div id="chartTooltip" class="chart-tooltip hidden"></div>
+          </div>
+          <div class="chart-legend">
+            <span id="chartRangeLabel">35,5–37,5 °C</span>
+            <span>Punkt antippen für Details</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <div class="muted">Zuletzt synchronisiert</div>
+              <h2 id="syncSummary">Noch keine Synchronisation</h2>
+            </div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat"><span id="statMonth">0</span><small>Messungen im Monat</small></div>
+            <div class="stat"><span id="statCycle">–</span><small>Aktueller Zyklustag</small></div>
+            <div class="stat"><span id="statTotal">0</span><small>Gesamt gespeichert</small></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-history" class="view" data-title="Verlauf">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <div class="muted">Alle Messungen</div>
+              <h2>Verlauf</h2>
+            </div>
+            <button id="addMeasurement" class="small-button" type="button">+ Hinzufügen</button>
+          </div>
+          <div id="measurementList" class="measurement-list"></div>
+          <div id="historyEmpty" class="empty-state">Noch keine Messungen gespeichert.</div>
+        </div>
+      </section>
+
+      <section id="view-data" class="view" data-title="Daten">
+        <div class="card">
+          <div class="section-head"><div><div class="muted">Sicherung</div><h2>Import & Export</h2></div></div>
+          <p class="body-copy">Die Messwerte bleiben lokal in diesem Browser. Für ein Backup kannst du alle Daten als JSON sichern oder die Messreihe als CSV exportieren.</p>
+          <div class="stacked-actions">
+            <button id="exportBackup" class="primary-button" type="button">Vollständiges Backup exportieren</button>
+            <button id="exportCsv" class="secondary-button" type="button">CSV exportieren</button>
+            <label class="secondary-button file-label">Backup / CSV importieren<input id="importFile" type="file" accept=".json,.csv,text/csv,application/json" hidden></label>
+          </div>
+        </div>
+        <div class="card subtle-card">
+          <h3>Datenschutz</h3>
+          <p class="body-copy">Diese Version sendet keine Temperaturdaten an einen Server. GitHub Pages bzw. dein Webhost liefert nur die Programmdateien aus; Messwerte und Zyklusdaten werden lokal gespeichert.</p>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view" data-title="Einstellungen">
+        <div class="card">
+          <div class="section-head"><div><div class="muted">Zyklus</div><h2>Zyklusstarts</h2></div></div>
+          <div class="inline-form">
+            <input id="cycleStartInput" type="date" />
+            <button id="addCycleStart" class="small-button" type="button">Hinzufügen</button>
+          </div>
+          <div id="cycleStartList" class="cycle-list"></div>
+          <p class="hint">Für jede Periode setzt du einmal den ersten Zyklustag. Danach zählt die App automatisch weiter.</p>
+        </div>
+
+        <div class="card">
+          <div class="section-head"><div><div class="muted">Diagramm</div><h2>Temperaturbereich</h2></div></div>
+          <div class="range-grid">
+            <label>Von <input id="yMinInput" type="number" inputmode="decimal" step="0.1" value="35.5" /></label>
+            <label>Bis <input id="yMaxInput" type="number" inputmode="decimal" step="0.1" value="37.5" /></label>
+          </div>
+          <button id="saveRange" class="secondary-button" type="button">Bereich speichern</button>
+        </div>
+
+        <div class="card">
+          <div class="section-head"><div><div class="muted">Bluetooth</div><h2>OT30</h2></div></div>
+          <p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Die App versucht bekannte Geräte beim Start automatisch wiederzuverbinden. Beim ersten Verbinden ist eventuell ein manueller Tap notwendig.</p>
+          <button id="forgetDevice" class="danger-button" type="button">Gespeicherte Gerätefreigabe vergessen</button>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Hauptnavigation">
+      <button class="nav-item active" data-view="today" type="button"><span>⌂</span><small>Heute</small></button>
+      <button class="nav-item" data-view="history" type="button"><span>⌁</span><small>Verlauf</small></button>
+      <button class="nav-item" data-view="data" type="button"><span>⇩</span><small>Daten</small></button>
+      <button class="nav-item" data-view="settings" type="button"><span>⚙</span><small>Einstellungen</small></button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <dialog id="measurementDialog" class="sheet-dialog">
+    <form method="dialog" id="measurementForm">
+      <div class="dialog-head">
+        <h2 id="measurementDialogTitle">Messung hinzufügen</h2>
+        <button class="icon-button" value="cancel" aria-label="Schließen">×</button>
+      </div>
+      <input id="measurementId" type="hidden" />
+      <label>Datum<input id="measurementDate" type="date" required /></label>
+      <label>Uhrzeit<input id="measurementTime" type="time" step="1" required /></label>
+      <label>Temperatur (°C)<input id="measurementTemperature" type="number" step="0.01" inputmode="decimal" required /></label>
+      <div class="dialog-actions">
+        <button class="secondary-button" value="cancel">Abbrechen</button>
+        <button class="primary-button" id="saveMeasurement" value="default">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
