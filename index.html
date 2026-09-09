@@ -40,29 +40,38 @@
 
           <div class="hero-actions">
             <button id="connectButton" class="primary-button" type="button">OT30 verbinden</button>
-            <button id="cycleStartQuick" class="secondary-button" type="button">1. Zyklustag setzen</button>
+            <button id="openTodayButton" class="secondary-button" type="button">Heutigen Tag bearbeiten</button>
           </div>
         </div>
 
-        <div class="card month-card">
-          <div class="section-head">
+        <div class="card chart-card">
+          <div class="section-head chart-head">
             <div>
-              <div class="muted">Monatsverlauf</div>
-              <h2 id="monthLabel">–</h2>
+              <div class="muted">Kontinuierlicher Verlauf</div>
+              <h2>Temperatur</h2>
             </div>
-            <div class="month-controls">
-              <button class="icon-button" id="prevMonth" type="button" aria-label="Vorheriger Monat">‹</button>
-              <button class="icon-button" id="nextMonth" type="button" aria-label="Nächster Monat">›</button>
+            <label class="jump-control">Springen zu
+              <select id="chartMonthJump" aria-label="Zu Monat springen"></select>
+            </label>
+          </div>
+
+          <div id="chartScroll" class="chart-scroll">
+            <div id="chartCanvas" class="chart-canvas">
+              <svg id="temperatureChart" role="img" aria-label="Kontinuierlicher Temperaturverlauf nach Zyklustagen"></svg>
+              <div id="chartEmpty" class="chart-empty">Noch nicht genügend aktuelle Daten für den Verlauf vorhanden.</div>
+              <div id="chartTooltip" class="chart-tooltip hidden"></div>
             </div>
           </div>
-          <div class="chart-wrap">
-            <svg id="temperatureChart" viewBox="0 0 720 360" role="img" aria-label="Temperaturverlauf"></svg>
-            <div id="chartEmpty" class="chart-empty">Für diesen Monat liegen noch keine Messungen vor.</div>
-            <div id="chartTooltip" class="chart-tooltip hidden"></div>
+
+          <div class="chart-legend chart-legend-wrap">
+            <span><i class="legend-dot neutral"></i>ohne Schleimangabe</span>
+            <span><i class="legend-dot creamy"></i>cremig</span>
+            <span><i class="legend-dot elastic"></i>elastisch</span>
+            <span><i class="legend-band period"></i>Blutung</span>
           </div>
-          <div class="chart-legend">
+          <div class="chart-foot">
             <span id="chartRangeLabel">35,5–37,5 °C</span>
-            <span>Punkt antippen für Details</span>
+            <span>Horizontal wischen · Punkt antippen für Details</span>
           </div>
         </div>
 
@@ -78,6 +87,37 @@
             <div class="stat"><span id="statCycle">–</span><small>Aktueller Zyklustag</small></div>
             <div class="stat"><span id="statTotal">0</span><small>Gesamt gespeichert</small></div>
           </div>
+        </div>
+      </section>
+
+      <section id="view-calendar" class="view" data-title="Kalender">
+        <div class="card calendar-card">
+          <div class="section-head">
+            <div>
+              <div class="muted">Monatsansicht</div>
+              <h2 id="calendarMonthLabel">–</h2>
+            </div>
+            <div class="month-controls">
+              <button class="icon-button" id="calendarPrevMonth" type="button" aria-label="Vorheriger Monat">‹</button>
+              <button class="icon-button" id="calendarNextMonth" type="button" aria-label="Nächster Monat">›</button>
+            </div>
+          </div>
+
+          <div class="calendar-weekdays" aria-hidden="true">
+            <span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span>
+          </div>
+          <div id="calendarGrid" class="calendar-grid"></div>
+
+          <div class="calendar-legend">
+            <span><i class="measurement-marker present"></i>Messung</span>
+            <span><i class="measurement-marker missing"></i>keine Messung</span>
+            <span><i class="calendar-swatch actual"></i>Periode</span>
+            <span><i class="calendar-swatch predicted"></i>Prognose</span>
+            <span><i class="calendar-swatch likely"></i>wahrscheinlichster Tag</span>
+          </div>
+
+          <div id="predictionSummary" class="prediction-summary"></div>
+          <p class="hint">Die Prognose dient der Zyklusplanung und nicht als Grundlage für Verhütungsentscheidungen.</p>
         </div>
       </section>
 
@@ -98,7 +138,7 @@
       <section id="view-data" class="view" data-title="Daten">
         <div class="card">
           <div class="section-head"><div><div class="muted">Sicherung</div><h2>Import & Export</h2></div></div>
-          <p class="body-copy">Die Messwerte bleiben lokal in diesem Browser. Für ein Backup kannst du alle Daten als JSON sichern oder die Messreihe als CSV exportieren.</p>
+          <p class="body-copy">Die Messwerte bleiben lokal in diesem Browser. Das vollständige Backup enthält Messwerte, Zervixschleim, Blutungsstärken, Zyklusstarts und Einstellungen.</p>
           <div class="stacked-actions">
             <button id="exportBackup" class="primary-button" type="button">Vollständiges Backup exportieren</button>
             <button id="exportCsv" class="secondary-button" type="button">CSV exportieren</button>
@@ -107,19 +147,19 @@
         </div>
         <div class="card subtle-card">
           <h3>Datenschutz</h3>
-          <p class="body-copy">Diese Version sendet keine Temperaturdaten an einen Server. GitHub Pages bzw. dein Webhost liefert nur die Programmdateien aus; Messwerte und Zyklusdaten werden lokal gespeichert.</p>
+          <p class="body-copy">Diese Version sendet keine Temperatur-, Blutungs- oder Zervixschleimdaten an einen Server. Der Webhost liefert nur die Programmdateien; deine Einträge werden lokal gespeichert.</p>
         </div>
       </section>
 
       <section id="view-settings" class="view" data-title="Einstellungen">
         <div class="card">
-          <div class="section-head"><div><div class="muted">Zyklus</div><h2>Zyklusstarts</h2></div></div>
-          <div class="inline-form">
+          <div class="section-head"><div><div class="muted">Zyklus</div><h2>Zusätzliche Zyklusstarts</h2></div></div>
+          <p class="body-copy">Der erste Tag einer eingetragenen Blutungsphase wird automatisch als Zyklusstart erkannt. Hier kannst du historische Zyklusstarts zusätzlich manuell hinterlegen.</p>
+          <div class="inline-form top-gap">
             <input id="cycleStartInput" type="date" />
             <button id="addCycleStart" class="small-button" type="button">Hinzufügen</button>
           </div>
           <div id="cycleStartList" class="cycle-list"></div>
-          <p class="hint">Für jede Periode setzt du einmal den ersten Zyklustag. Danach zählt die App automatisch weiter.</p>
         </div>
 
         <div class="card">
@@ -133,17 +173,18 @@
 
         <div class="card">
           <div class="section-head"><div><div class="muted">Bluetooth</div><h2>OT30</h2></div></div>
-          <p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Die App versucht bekannte Geräte beim Start automatisch wiederzuverbinden. Beim ersten Verbinden ist eventuell ein manueller Tap notwendig.</p>
-          <button id="forgetDevice" class="danger-button" type="button">Gespeicherte Gerätefreigabe vergessen</button>
+          <p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Bekannte Geräte werden beim Start nach Möglichkeit automatisch wiederverbunden.</p>
+          <button id="forgetDevice" class="danger-button top-gap" type="button">Gespeicherte Gerätefreigabe vergessen</button>
         </div>
       </section>
     </main>
 
     <nav class="bottom-nav" aria-label="Hauptnavigation">
       <button class="nav-item active" data-view="today" type="button"><span>⌂</span><small>Heute</small></button>
+      <button class="nav-item" data-view="calendar" type="button"><span>▦</span><small>Kalender</small></button>
       <button class="nav-item" data-view="history" type="button"><span>⌁</span><small>Verlauf</small></button>
       <button class="nav-item" data-view="data" type="button"><span>⇩</span><small>Daten</small></button>
-      <button class="nav-item" data-view="settings" type="button"><span>⚙</span><small>Einstellungen</small></button>
+      <button class="nav-item" data-view="settings" type="button"><span>⚙</span><small>Mehr</small></button>
     </nav>
   </div>
 
@@ -159,9 +200,51 @@
       <label>Datum<input id="measurementDate" type="date" required /></label>
       <label>Uhrzeit<input id="measurementTime" type="time" step="1" required /></label>
       <label>Temperatur (°C)<input id="measurementTemperature" type="number" step="0.01" inputmode="decimal" required /></label>
+      <label>Zervixschleim
+        <select id="measurementMucus">
+          <option value="">Keine Angabe</option>
+          <option value="creamy">Cremig</option>
+          <option value="elastic">Elastisch</option>
+        </select>
+      </label>
       <div class="dialog-actions">
         <button class="secondary-button" value="cancel">Abbrechen</button>
         <button class="primary-button" id="saveMeasurement" value="default">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dayDialog" class="sheet-dialog">
+    <form method="dialog" id="dayForm">
+      <div class="dialog-head">
+        <div>
+          <div class="muted">Tag bearbeiten</div>
+          <h2 id="dayDialogTitle">–</h2>
+        </div>
+        <button class="icon-button" value="cancel" aria-label="Schließen">×</button>
+      </div>
+      <input id="dayDate" type="hidden" />
+
+      <div>
+        <label class="field-title" for="dayBleeding">Blutungsstärke</label>
+        <select id="dayBleeding">
+          <option value="">Keine Blutung</option>
+          <option value="light">Leicht</option>
+          <option value="medium">Mittel</option>
+          <option value="heavy">Stark</option>
+        </select>
+      </div>
+
+      <div class="day-measurements-head">
+        <span class="field-title">Messung & Zervixschleim</span>
+        <button id="addDayMeasurement" class="text-button" type="button">+ Messung</button>
+      </div>
+      <div id="dayMeasurements" class="day-measurements"></div>
+      <div id="dayNoMeasurement" class="hint">Für diesen Tag ist keine Temperaturmessung vorhanden.</div>
+
+      <div class="dialog-actions">
+        <button class="secondary-button" value="cancel">Abbrechen</button>
+        <button class="primary-button" value="default">Speichern</button>
       </div>
     </form>
   </dialog>
