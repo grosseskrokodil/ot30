@@ -1,7 +1,7 @@
 const OT30_SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
-const STORAGE_KEY = 'ot30-basal-v4';
-const LEGACY_KEYS = ['ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
+const STORAGE_KEY = 'ot30-basal-v5';
+const LEGACY_KEYS = ['ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
 
 const DEFAULT_SETTINGS = {
@@ -124,7 +124,7 @@ function normalizeDayData(dayData) {
 
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 3,
+    version: 5,
     measurements: state.measurements,
     cycleStarts: state.cycleStarts,
     dayData: state.dayData,
@@ -970,8 +970,8 @@ function download(filename, content, type) {
 
 function exportBackup() {
   state.settings.lastBackup=new Date().toISOString(); persist(); renderAppInfo();
-  const payload={version:4,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
-  download(`ot30-backup-v4-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
+  const payload={version:5,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  download(`ot30-backup-v5-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
 }
 
 function csvCell(v) { return String(v??'').replaceAll(';',',').replaceAll('\n',' '); }
@@ -990,7 +990,7 @@ function exportCsv() {
       rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v4-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v5-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeMucusImport(value) {
@@ -1150,7 +1150,7 @@ function wireUi() {
 }
 
 
-/* --------------------------- V4 additions --------------------------- */
+/* --------------------------- V4/V5 additions --------------------------- */
 
 const DISTURBANCE_LABELS = {
   alcohol: 'Alkohol',
@@ -1197,7 +1197,7 @@ function normalizeMeasurement(m) {
 
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 4,
+    version: 5,
     measurements: state.measurements,
     cycleStarts: state.cycleStarts,
     dayData: state.dayData,
@@ -1550,7 +1550,7 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:4,appVersion:'4.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:5,appVersion:'5.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
@@ -1558,7 +1558,7 @@ async function exportBackup() {
   const payload=fullStatePayload(exportedAt);
   payload.settings={...structuredCloneSafe(state.settings),lastBackup:exportedAt};
   const content=JSON.stringify(payload,null,2);
-  const filename=`ot30-backup-v4-${localDateKey(new Date())}.json`;
+  const filename=`ot30-backup-v5-${localDateKey(new Date())}.json`;
   const blob=new Blob([content],{type:'application/json'});
   let completed=false;
   try {
@@ -1614,7 +1614,7 @@ function renderSettings() {
 
 function renderSafetyCopyButton() {
   const b=el('restoreSafetyCopy'); if(!b) return;
-  b.classList.toggle('hidden',!localStorage.getItem('ot30-basal-v4-pre-restore'));
+  b.classList.toggle('hidden',!localStorage.getItem('ot30-basal-v5-pre-restore'));
 }
 
 function renderAll() {
@@ -1635,7 +1635,7 @@ function exportCsv() {
       rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,'','',''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v4-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v5-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeHeader(v) {
@@ -1839,7 +1839,7 @@ function showRestorePreview(payload) {
 
 function applyPendingRestore() {
   const payload=state.pendingRestore; if(!payload) return;
-  try { localStorage.setItem('ot30-basal-v4-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
+  try { localStorage.setItem('ot30-basal-v5-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
   state.measurements=payload.measurements.map(normalizeMeasurement).filter(m=>isDateKey(m.date)&&Number.isFinite(m.temperature));
   state.cycleStarts=Array.isArray(payload.cycleStarts)?payload.cycleStarts.filter(isDateKey):[];
   state.dayData=normalizeDayData(payload.dayData||{});
@@ -1914,7 +1914,7 @@ function wireUi() {
   el('exportCsv').addEventListener('click',exportCsv);
   el('importFile').addEventListener('change',async e=>{ try { if(e.target.files[0]) await importFile(e.target.files[0]); } catch(err){ console.error(err); toast(`Import fehlgeschlagen: ${err.message||'unbekannter Fehler'}`); } e.target.value=''; });
   el('restoreSafetyCopy').addEventListener('click',()=>{
-    try { const raw=localStorage.getItem('ot30-basal-v4-pre-restore'); if(raw) showRestorePreview(JSON.parse(raw)); } catch(e) { toast('Lokale Sicherheitskopie konnte nicht gelesen werden.'); }
+    try { const raw=localStorage.getItem('ot30-basal-v5-pre-restore'); if(raw) showRestorePreview(JSON.parse(raw)); } catch(e) { toast('Lokale Sicherheitskopie konnte nicht gelesen werden.'); }
   });
 
   const cycleCard=el('cycleLengthCard');

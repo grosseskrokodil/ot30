@@ -1,498 +1,456 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="de">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#a8c3a0" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <title>Basaltemperatur</title>
-  <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="styles.css" />
+<meta charset="utf-8"/>
+<meta content="width=device-width,initial-scale=1,viewport-fit=cover" name="viewport"/>
+<meta content="#a8c3a0" name="theme-color"/>
+<meta content="yes" name="apple-mobile-web-app-capable"/>
+<meta content="default" name="apple-mobile-web-app-status-bar-style"/>
+<title>Basaltemperatur</title>
+<link href="manifest.webmanifest" rel="manifest"/>
+<link href="icon.svg" rel="icon" type="image/svg+xml"/>
+<link href="styles.css" rel="stylesheet"/>
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">OT30 Basaltemperatur</p>
-        <h1 id="pageTitle">Heute</h1>
-      </div>
-      <button id="connectionPill" class="status-pill status-offline" type="button" aria-label="Bluetooth-Verbindung">
-        <span class="status-dot"></span>
-        <span id="connectionText">Nicht verbunden</span>
-      </button>
-    </header>
+<div class="app-shell">
+<header class="topbar">
+<div>
+<p class="eyebrow">OT30 Basaltemperatur</p>
+<h1 id="pageTitle">Heute</h1>
+</div>
+<button aria-label="Bluetooth-Verbindung" class="status-pill status-offline" id="connectionPill" type="button">
+<span class="status-dot"></span>
+<span id="connectionText">Nicht verbunden</span>
+</button>
+</header>
+<main>
+<section class="view active" data-title="Heute" id="view-today">
+<div class="hero-card card">
+<div class="hero-row">
+<div>
+<div class="muted">Letzte Messung</div>
+<div class="temperature" id="latestTemperature">–</div>
+<div class="measurement-meta" id="latestMeta">Noch keine Messung gespeichert</div>
+<div class="inline-notice latest-time-hint hidden" id="latestTimeHint"></div>
+</div>
+<div class="cycle-badge" id="cycleBadge">ZT –</div>
+</div>
+<div class="sync-message" id="syncMessage">Beim Öffnen wird automatisch versucht, das OT30 wiederzuverbinden.</div>
+<div class="hero-actions">
+<button class="primary-button" id="connectButton" type="button">OT30 verbinden</button>
+<button class="secondary-button" id="openTodayButton" type="button">Heutigen Tag bearbeiten</button>
+</div>
+</div>
+<div aria-live="polite" class="card backup-status-card" id="backupStatusCard">
+<div class="backup-status-main">
+<div>
+<div class="muted">Datensicherung</div>
+<strong id="backupStatusText">Noch kein Backup</strong>
+<small id="backupStatusDetail">Erstelle ein vollständiges Backup und sichere es in iCloud Drive.</small>
+</div>
+<span class="backup-status-icon" id="backupStatusIcon">!</span>
+</div>
+<button class="secondary-button backup-status-action" id="backupNowHome" type="button">Backup jetzt erstellen</button>
+</div><div class="card chart-card">
+<div class="section-head chart-head">
+<div>
+<div class="muted">Kontinuierlicher Verlauf</div>
+<h2>Temperatur</h2>
+</div>
+<label class="jump-control">Springen zu
+              <select aria-label="Zu Monat springen" id="chartMonthJump"></select>
+</label>
+</div>
+<div class="chart-scroll" id="chartScroll">
+<div class="chart-canvas" id="chartCanvas">
+<svg aria-label="Kontinuierlicher Temperaturverlauf nach Zyklustagen" id="temperatureChart" role="img"></svg>
+<div class="chart-empty" id="chartEmpty">Noch nicht genügend aktuelle Daten für den Verlauf vorhanden.</div>
+<div class="chart-tooltip hidden" id="chartTooltip"></div>
+</div>
+</div>
+<div aria-label="Legende zum Temperaturverlauf" class="visual-legend" id="dynamicLegend">
+<div class="legend-group">
+<span class="legend-heading">Temperaturpunkt</span>
+<span class="legend-item"><i aria-hidden="true" class="legend-dot neutral"></i><span>Kein Zervixschleim</span></span>
+<span class="legend-item"><i aria-hidden="true" class="legend-dot creamy"></i><span>Cremig</span></span>
+<span class="legend-item"><i aria-hidden="true" class="legend-dot elastic"></i><span>Elastisch</span></span>
+</div>
+<div class="legend-group">
+<span class="legend-heading">Weitere Markierungen</span>
+<span class="legend-item"><span aria-hidden="true" class="legend-marker-pair"><i class="legend-dot mucus-only creamy-only"></i><i class="legend-dot mucus-only elastic-only"></i></span><span>Zervixschleim ohne Temperatur</span></span>
+<span class="legend-item"><span aria-hidden="true" class="legend-flag">!</span><span>Störfaktor</span></span>
+<span class="legend-item"><i aria-hidden="true" class="legend-band period"></i><span>Blutung</span></span>
+</div></div>
+<div class="chart-foot">
+<span id="chartRangeLabel">35,5–37,5 °C</span>
+<span>Horizontal wischen · Punkt antippen für Details</span>
+</div>
+</div><div aria-label="Details zur Zykluslänge öffnen" class="card cycle-length-card" id="cycleLengthCard" role="button" tabindex="0">
+<div class="cycle-length-head">
+<div>
+<h2>Typische Zykluslänge</h2>
+<div class="muted">letzte 6 Zyklen</div>
+</div>
+<span aria-hidden="true" class="detail-chevron">›</span>
+</div>
+<div class="cycle-length-scale hidden" id="cycleLengthScale">
+<div class="cycle-length-squares" id="cycleLengthSquares"></div>
+<div class="cycle-length-labels" id="cycleLengthLabels"></div>
+<div class="cycle-length-pointer" id="cycleLengthPointer">
+<i></i><strong id="cycleLengthAverage">–</strong>
+</div>
+</div>
+<div class="cycle-length-empty" id="cycleLengthEmpty">Noch nicht genügend abgeschlossene Zyklen für den 6-Zyklen-Durchschnitt.</div>
+</div><div class="card">
+<div class="section-head">
+<div>
+<div class="muted">Zuletzt synchronisiert</div>
+<h2 id="syncSummary">Noch keine Synchronisation</h2>
+</div>
+</div>
+<div class="stats-grid">
+<div class="stat"><span id="statMonth">0</span><small>Messungen im Monat</small></div>
+<div class="stat"><span id="statCycle">–</span><small>Aktueller Zyklustag</small></div>
+<div class="stat"><span id="statTotal">0</span><small>Gesamt gespeichert</small></div>
+</div>
+</div><div class="card cycle-summary-card hidden" id="cycleSummaryCard">
+<div class="section-head">
+<div>
+<div class="muted">Automatische Zusammenfassung</div>
+<h2>Letzter abgeschlossener Zyklus</h2>
+</div>
+</div>
+<div class="cycle-summary-grid" id="cycleSummaryContent"></div>
+</div>
 
-    <main>
-      <section id="view-today" class="view active" data-title="Heute">
-        <div class="hero-card card">
-          <div class="hero-row">
-            <div>
-              <div class="muted">Letzte Messung</div>
-              <div class="temperature" id="latestTemperature">–</div>
-              <div class="measurement-meta" id="latestMeta">Noch keine Messung gespeichert</div>
-              <div id="latestTimeHint" class="inline-notice latest-time-hint hidden"></div>
-            </div>
-            <div class="cycle-badge" id="cycleBadge">ZT –</div>
-          </div>
 
-          <div id="syncMessage" class="sync-message">Beim Öffnen wird automatisch versucht, das OT30 wiederzuverbinden.</div>
 
-          <div class="hero-actions">
-            <button id="connectButton" class="primary-button" type="button">OT30 verbinden</button>
-            <button id="openTodayButton" class="secondary-button" type="button">Heutigen Tag bearbeiten</button>
-          </div>
-        </div>
 
-        <div id="backupStatusCard" class="card backup-status-card" aria-live="polite">
-          <div class="backup-status-main">
-            <div>
-              <div class="muted">Datensicherung</div>
-              <strong id="backupStatusText">Noch kein Backup</strong>
-              <small id="backupStatusDetail">Erstelle ein vollständiges Backup und sichere es in iCloud Drive.</small>
-            </div>
-            <span id="backupStatusIcon" class="backup-status-icon">!</span>
-          </div>
-          <button id="backupNowHome" class="secondary-button backup-status-action" type="button">Backup jetzt erstellen</button>
-        </div>
-
-        <div id="cycleLengthCard" class="card cycle-length-card" role="button" tabindex="0" aria-label="Details zur Zykluslänge öffnen">
-          <div class="cycle-length-head">
-            <div>
-              <h2>Typische Zykluslänge</h2>
-              <div class="muted">letzte 6 Zyklen</div>
-            </div>
-            <span class="detail-chevron" aria-hidden="true">›</span>
-          </div>
-          <div id="cycleLengthScale" class="cycle-length-scale hidden">
-            <div id="cycleLengthSquares" class="cycle-length-squares"></div>
-            <div id="cycleLengthLabels" class="cycle-length-labels"></div>
-            <div id="cycleLengthPointer" class="cycle-length-pointer">
-              <i></i><strong id="cycleLengthAverage">–</strong>
-            </div>
-          </div>
-          <div id="cycleLengthEmpty" class="cycle-length-empty">Noch nicht genügend abgeschlossene Zyklen für den 6-Zyklen-Durchschnitt.</div>
-        </div>
-
-        <div id="cycleSummaryCard" class="card cycle-summary-card hidden">
-          <div class="section-head">
-            <div>
-              <div class="muted">Automatische Zusammenfassung</div>
-              <h2>Letzter abgeschlossener Zyklus</h2>
-            </div>
-          </div>
-          <div id="cycleSummaryContent" class="cycle-summary-grid"></div>
-        </div>
-
-        <div class="card chart-card">
-          <div class="section-head chart-head">
-            <div>
-              <div class="muted">Kontinuierlicher Verlauf</div>
-              <h2>Temperatur</h2>
-            </div>
-            <label class="jump-control">Springen zu
-              <select id="chartMonthJump" aria-label="Zu Monat springen"></select>
-            </label>
-          </div>
-
-          <div id="chartScroll" class="chart-scroll">
-            <div id="chartCanvas" class="chart-canvas">
-              <svg id="temperatureChart" role="img" aria-label="Kontinuierlicher Temperaturverlauf nach Zyklustagen"></svg>
-              <div id="chartEmpty" class="chart-empty">Noch nicht genügend aktuelle Daten für den Verlauf vorhanden.</div>
-              <div id="chartTooltip" class="chart-tooltip hidden"></div>
-            </div>
-          </div>
-
-          <div id="dynamicLegend" class="visual-legend" aria-label="Dynamische Farblegende">
-            <i class="legend-dot neutral" title="Temperatur ohne Zervixschleim"></i>
-            <i class="legend-dot creamy" title="Cremig"></i>
-            <i class="legend-dot elastic" title="Elastisch"></i>
-            <i class="legend-dot mucus-only creamy-only" title="Cremig ohne Temperatur"></i>
-            <i class="legend-dot mucus-only elastic-only" title="Elastisch ohne Temperatur"></i>
-            <i class="legend-band period" title="Blutung"></i>
-          </div>
-          <div class="chart-foot">
-            <span id="chartRangeLabel">35,5–37,5 °C</span>
-            <span>Horizontal wischen · Punkt antippen für Details</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <div class="muted">Zuletzt synchronisiert</div>
-              <h2 id="syncSummary">Noch keine Synchronisation</h2>
-            </div>
-          </div>
-          <div class="stats-grid">
-            <div class="stat"><span id="statMonth">0</span><small>Messungen im Monat</small></div>
-            <div class="stat"><span id="statCycle">–</span><small>Aktueller Zyklustag</small></div>
-            <div class="stat"><span id="statTotal">0</span><small>Gesamt gespeichert</small></div>
-          </div>
-        </div>
-      </section>
-
-      <section id="view-calendar" class="view" data-title="Kalender">
-        <div class="card calendar-card">
-          <div class="section-head">
-            <div>
-              <div class="muted">Monatsansicht</div>
-              <h2 id="calendarMonthLabel">–</h2>
-            </div>
-            <div class="month-controls">
-              <button class="icon-button" id="calendarPrevMonth" type="button" aria-label="Vorheriger Monat">‹</button>
-              <button class="icon-button" id="calendarNextMonth" type="button" aria-label="Nächster Monat">›</button>
-            </div>
-          </div>
-
-          <div class="calendar-weekdays" aria-hidden="true">
-            <span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span>
-          </div>
-          <div id="calendarGrid" class="calendar-grid"></div>
-
-          <div class="calendar-legend">
-            <span><i class="measurement-marker present"></i>Messung</span>
-            <span><i class="measurement-marker missing"></i>keine Messung</span>
-            <span><i class="calendar-swatch actual"></i>Periode</span>
-            <span><i class="calendar-swatch predicted"></i>Prognose</span>
-            <span><i class="calendar-swatch likely"></i>wahrscheinlichster Tag</span>
-          </div>
-
-          <div id="predictionSummary" class="prediction-summary"></div>
-          <p class="hint">Die Prognose dient der Zyklusplanung und nicht als Grundlage für Verhütungsentscheidungen.</p>
-        </div>
-      </section>
-
-      <section id="view-history" class="view" data-title="Verlauf">
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <div class="muted">Alle Messungen</div>
-              <h2>Verlauf</h2>
-            </div>
-            <button id="addMeasurement" class="small-button" type="button">+ Hinzufügen</button>
-          </div>
-          <div id="measurementList" class="measurement-list"></div>
-          <div id="historyEmpty" class="empty-state">Noch keine Messungen gespeichert.</div>
-        </div>
-      </section>
-
-      <section id="view-data" class="view" data-title="Daten">
-        <div class="card">
-          <div class="section-head"><div><div class="muted">Sicherung</div><h2>Import & Export</h2></div></div>
-          <p class="body-copy">Die Daten bleiben lokal in diesem Browser. Das vollständige Backup enthält Messwerte, Zervixschleim, Blutungsstärken, Zyklusstarts, Störfaktoren sowie alle Anzeige- und Prognoseeinstellungen.</p>
-          <div class="stacked-actions">
-            <button id="exportBackup" class="primary-button" type="button">Vollständiges Backup exportieren</button>
-            <button id="exportCsv" class="secondary-button" type="button">CSV exportieren</button>
-            <button id="restoreSafetyCopy" class="secondary-button hidden" type="button">Lokalen Zustand vor letzter Wiederherstellung öffnen</button>
-            <label class="secondary-button file-label">Backup / CSV / Trackle / Apple Health importieren<input id="importFile" type="file" accept=".json,.csv,.xml,text/csv,text/xml,application/xml,application/json" hidden></label>
-          </div>
-        </div>
-        <div class="card subtle-card">
-          <h3>Import-Vorschau</h3>
-          <p class="body-copy">CSV-, Trackle-CSV- und Apple-Health-Exporte werden vor dem Speichern geprüft. Neue Daten, bereits vorhandene Einträge und Konflikte werden zuerst angezeigt.</p>
-        </div>
-        <div class="card subtle-card">
-          <h3>Datenschutz</h3>
-          <p class="body-copy">Diese Version sendet keine Temperatur-, Blutungs- oder Zervixschleimdaten an einen Server. Der Webhost liefert nur die Programmdateien; deine Einträge werden lokal gespeichert.</p>
-        </div>
-      </section>
-
-      <section id="view-settings" class="view" data-title="Einstellungen">
-        <div class="card">
-          <div class="section-head"><div><div class="muted">Zyklus</div><h2>Zusätzliche Zyklusstarts</h2></div></div>
-          <p class="body-copy">Der erste Tag einer eingetragenen Blutungsphase wird automatisch als Zyklusstart erkannt. Hier kannst du historische Zyklusstarts zusätzlich manuell hinterlegen.</p>
-          <div class="inline-form top-gap">
-            <input id="cycleStartInput" type="date" />
-            <button id="addCycleStart" class="small-button" type="button">Hinzufügen</button>
-          </div>
-          <div id="cycleStartList" class="cycle-list"></div>
-        </div>
-
-        <div class="card settings-card">
-          <div class="section-head"><div><div class="muted">Darstellung</div><h2>Kurve & Punkte</h2></div></div>
-
-          <div class="setting-block">
-            <div class="setting-row-head"><label for="visibleDays">Kurvenstreckung</label><output id="visibleDaysValue">14 Tage</output></div>
-            <div class="range-with-default" data-range-wrap="visibleDays"><input id="visibleDays" type="range" min="7" max="40" step="1" value="14" data-default="14" /><i class="default-marker" title="Standardwert"></i></div>
-            <div class="preview-wrap"><svg id="settingsPreview" viewBox="0 0 320 92" role="img" aria-label="Beispielkurve für die aktuellen Darstellungseinstellungen"></svg></div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-row-head"><label for="pointSize">Punktgröße</label><output id="pointSizeValue">7 px</output></div>
-            <div class="range-with-default" data-range-wrap="pointSize"><input id="pointSize" type="range" min="4" max="12" step="1" value="7" data-default="7" /><i class="default-marker" title="Standardwert"></i></div>
-          </div>
-
-          <div class="range-grid compact-grid">
-            <label>Von <input id="yMinInput" type="number" inputmode="decimal" step="0.1" value="35.5" /></label>
-            <label>Bis <input id="yMaxInput" type="number" inputmode="decimal" step="0.1" value="37.5" /></label>
-          </div>
-          <button id="saveRange" class="secondary-button" type="button">Temperaturbereich speichern</button>
-        </div>
-
-        <div class="card settings-card">
-          <div class="section-head"><div><div class="muted">Farben</div><h2>Design-Presets</h2></div><span id="themeStatus" class="theme-status">Salbei</span></div>
-          <div id="themePresets" class="theme-presets" aria-label="Design-Presets"></div>
-          <div class="custom-color-row top-gap">
-            <label for="customAccent">Eigene App-Farbe</label>
-            <input id="customAccent" type="color" value="#a8c3a0" aria-label="Eigene App-Farbe wählen" />
-          </div>
-
-          <div class="color-grid top-gap">
-            <label><span>Punktrand</span><input id="pointBorderColor" type="color" /></label>
-            <label><span>Neutral</span><input id="pointNeutralColor" type="color" /></label>
-            <label><span>Cremig</span><input id="pointCreamyColor" type="color" /></label>
-            <label><span>Elastisch</span><input id="pointElasticColor" type="color" /></label>
-          </div>
-          <p class="hint">Die Farblegende im Temperaturgraphen passt sich automatisch an deine Auswahl an.</p>
-        </div>
-
-        <div class="card settings-card">
-          <div class="section-head"><div><div class="muted">Messqualität</div><h2>Messzeit & Störfaktoren</h2></div></div>
-          <div class="setting-block">
-            <div class="setting-row-head"><label for="timeDeviationMinutes">Hinweis bei Messzeit-Abweichung</label><output id="timeDeviationMinutesValue">60 min</output></div>
-            <div class="range-with-default" data-range-wrap="timeDeviationMinutes"><input id="timeDeviationMinutes" type="range" min="30" max="180" step="15" value="60" data-default="60" /><i class="default-marker" title="Standardwert"></i></div>
-            <small>Bei deutlicher Abweichung von deiner typischen Messzeit erscheint ein Hinweis. Die Messung wird dadurch nicht automatisch als Störfaktor markiert.</small>
-          </div>
-          <label class="toggle-row top-gap"><input id="ignoreDisturbedTemps" type="checkbox" checked /><span>Temperaturmessungen mit Störfaktor für die Prognose ignorieren</span></label>
-        </div>
-
-        <div class="card settings-card">
-          <div class="section-head"><div><div class="muted">Prognose</div><h2>Einflussfaktoren</h2></div></div>
-          <p class="body-copy">Die Markierung am Slider zeigt jeweils den Standardwert. Änderungen wirken nur auf die Periodenprognose im Kalender.</p>
-
-          <div class="forecast-settings">
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastRecentWeight">Gewichtung neuer Zyklen</label><output id="forecastRecentWeightValue">65 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastRecentWeight"><input id="forecastRecentWeight" type="range" min="0" max="100" step="5" value="65" data-default="65" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = jüngere Zyklen zählen stärker als ältere.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastHistoryDepth">Historische Tiefe</label><output id="forecastHistoryDepthValue">8 Zyklen</output></div>
-              <div class="range-with-default" data-range-wrap="forecastHistoryDepth"><input id="forecastHistoryDepth" type="range" min="3" max="24" step="1" value="8" data-default="8" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Maximale Anzahl vergangener Zyklen, die berücksichtigt werden.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastOutlierDamping">Ausreißer-Dämpfung</label><output id="forecastOutlierDampingValue">70 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastOutlierDamping"><input id="forecastOutlierDamping" type="range" min="0" max="100" step="5" value="70" data-default="70" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = ungewöhnlich kurze oder lange Zyklen beeinflussen die Schätzung weniger.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastCurrentCycle">Einfluss aktueller Zyklus</label><output id="forecastCurrentCycleValue">40 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastCurrentCycle"><input id="forecastCurrentCycle" type="range" min="0" max="100" step="5" value="40" data-default="40" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = die Prognose reagiert stärker darauf, wie weit der aktuelle Zyklus bereits fortgeschritten ist.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastTemperatureInfluence">Einfluss Temperaturverlauf</label><output id="forecastTemperatureInfluenceValue">50 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastTemperatureInfluence"><input id="forecastTemperatureInfluence" type="range" min="0" max="100" step="5" value="50" data-default="50" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = ein erkannter Temperaturanstieg wirkt stärker auf die zeitliche Einordnung.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastTemperatureSensitivity">Temperaturanstieg-Sensitivität</label><output id="forecastTemperatureSensitivityValue">50 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastTemperatureSensitivity"><input id="forecastTemperatureSensitivity" type="range" min="0" max="100" step="5" value="50" data-default="50" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = kleinere, aber anhaltende Temperaturanstiege werden früher berücksichtigt.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastMucusInfluence">Einfluss Zervixschleim</label><output id="forecastMucusInfluenceValue">25 %</output></div>
-              <div class="range-with-default" data-range-wrap="forecastMucusInfluence"><input id="forecastMucusInfluence" type="range" min="0" max="100" step="5" value="25" data-default="25" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Höher = persönliche historische Schleimdaten werden stärker berücksichtigt.</small>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-row-head"><label for="forecastWindowDays">Breite Prognosefenster</label><output id="forecastWindowDaysValue">5 Tage</output></div>
-              <div class="range-with-default" data-range-wrap="forecastWindowDays"><input id="forecastWindowDays" type="range" min="3" max="11" step="2" value="5" data-default="5" /><i class="default-marker" title="Standardwert"></i></div>
-              <small>Bestimmt die Anzahl violett markierter Tage rund um den wahrscheinlichsten Termin.</small>
-            </div>
-          </div>
-
-          <label class="toggle-row top-gap"><input id="forecastRequireHistory" type="checkbox" /><span>Prognose nur bei ausreichenden Daten anzeigen</span></label>
-          <button id="resetForecast" class="secondary-button top-gap" type="button">↻ Zurück auf Standard setzen</button>
-        </div>
-
-        <div class="card">
-          <div class="section-head"><div><div class="muted">Bluetooth</div><h2>OT30</h2></div></div>
-          <p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Bekannte Geräte werden beim Start nach Möglichkeit automatisch wiederverbunden.</p>
-          <button id="forgetDevice" class="danger-button top-gap" type="button">Gespeicherte Gerätefreigabe vergessen</button>
-        </div>
-
-        <div class="card">
-          <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
-          <div class="app-info-grid">
-            <span>Version</span><strong>4.0</strong>
-            <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
-            <span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
-            <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
-            <span>Blutungstage</span><strong id="infoBleedingDays">0</strong>
-            <span>Erkannte Zyklusstarts</span><strong id="infoCycles">0</strong>
-            <span>Lokaler Speicher</span><strong id="infoStorage">0 KB</strong>
-            <span>Letzter OT30-Sync</span><strong id="infoLastSync">–</strong>
-            <span>Letztes Backup</span><strong id="infoLastBackup">–</strong>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <nav class="bottom-nav" aria-label="Hauptnavigation">
-      <button class="nav-item active" data-view="today" type="button"><span>⌂</span><small>Heute</small></button>
-      <button class="nav-item" data-view="calendar" type="button"><span>▦</span><small>Kalender</small></button>
-      <button class="nav-item" data-view="history" type="button"><span>⌁</span><small>Verlauf</small></button>
-      <button class="nav-item" data-view="data" type="button"><span>⇩</span><small>Daten</small></button>
-      <button class="nav-item" data-view="settings" type="button"><span>⚙</span><small>Mehr</small></button>
-    </nav>
-  </div>
-
-  <div id="toast" class="toast hidden" role="status"></div>
-
-  <dialog id="measurementDialog" class="sheet-dialog">
-    <form id="measurementForm" novalidate>
-      <div class="dialog-head sticky-head">
-        <h2 id="measurementDialogTitle">Eintrag hinzufügen</h2>
-        <button id="measurementClose" class="icon-button" type="button" aria-label="Schließen">×</button>
-      </div>
-      <input id="measurementId" type="hidden" />
-      <label>Datum<input id="measurementDate" type="date" /></label>
-      <label>Uhrzeit<input id="measurementTime" type="time" step="1" /></label>
-      <div id="measurementTimeHint" class="inline-notice hidden" role="status"></div>
-      <label>Temperatur (°C) <span class="optional">optional</span><input id="measurementTemperature" type="number" step="0.01" inputmode="decimal" /></label>
-      <label>Zervixschleim <span class="optional">optional</span>
-        <select id="measurementMucus">
-          <option value="">Keine Angabe</option>
-          <option value="creamy">Cremig</option>
-          <option value="elastic">Elastisch</option>
-        </select>
-      </label>
-      <fieldset class="disturbance-fieldset">
-        <legend>Störfaktor <span class="optional">optional, mehrere möglich</span></legend>
-        <div class="disturbance-options">
-          <label><input type="checkbox" name="disturbance" value="alcohol" />Alkohol</label>
-          <label><input type="checkbox" name="disturbance" value="late" />Später gemessen</label>
-          <label><input type="checkbox" name="disturbance" value="poor_sleep" />Schlechter / kurzer Schlaf</label>
-          <label><input type="checkbox" name="disturbance" value="night_awake" />Nachts wach gewesen</label>
-          <label><input type="checkbox" name="disturbance" value="illness" />Krankheit / Fieber</label>
-          <label><input type="checkbox" name="disturbance" value="unusual" />Ungewöhnliche Messbedingungen</label>
-          <label><input type="checkbox" name="disturbance" value="other" />Sonstiges</label>
-        </div>
-      </fieldset>
-      <label>Notiz zum Störfaktor <span class="optional">optional</span><input id="measurementDisturbanceNote" type="text" maxlength="160" placeholder="Kurze Notiz" /></label>
-      <p class="hint no-top-margin">Temperatur oder Zervixschleim genügt. Ein vorhandener Tagesdatensatz wird ergänzt statt doppelt angelegt.</p>
-      <div class="dialog-actions sticky-actions">
-        <button id="measurementCancel" class="secondary-button" type="button">Abbrechen</button>
-        <button class="primary-button" id="saveMeasurement" type="submit">Speichern</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="dayDialog" class="sheet-dialog">
-    <form id="dayForm" novalidate>
-      <div class="dialog-head sticky-head">
-        <div>
-          <div class="muted">Tag bearbeiten</div>
-          <h2 id="dayDialogTitle">–</h2>
-        </div>
-        <button id="dayClose" class="icon-button" type="button" aria-label="Schließen">×</button>
-      </div>
-      <input id="dayDate" type="hidden" />
-
-      <div>
-        <label class="field-title" for="dayBleeding">Blutungsstärke</label>
-        <select id="dayBleeding">
-          <option value="">Keine Blutung</option>
-          <option value="light">Leicht</option>
-          <option value="medium">Mittel</option>
-          <option value="heavy">Stark</option>
-        </select>
-      </div>
-
-      <div>
-        <label class="field-title" for="dayMucus">Zervixschleim</label>
-        <select id="dayMucus">
-          <option value="">Keine Angabe</option>
-          <option value="creamy">Cremig</option>
-          <option value="elastic">Elastisch</option>
-        </select>
-      </div>
-
-      <div class="day-measurements-head">
-        <span class="field-title">Temperaturmessungen</span>
-        <button id="addDayMeasurement" class="text-button" type="button">+ Temperatur</button>
-      </div>
-      <div id="dayMeasurements" class="day-measurements"></div>
-      <div id="dayNoMeasurement" class="hint">Für diesen Tag ist keine Temperaturmessung vorhanden.</div>
-
-      <div class="dialog-actions sticky-actions">
-        <button id="dayCancel" class="secondary-button" type="button">Abbrechen</button>
-        <button class="primary-button" type="submit">Speichern</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="cycleLengthDialog" class="sheet-dialog wide-dialog">
-    <div class="dialog-panel">
-      <div class="dialog-head sticky-head">
-        <div><div class="muted">Historische Übersicht</div><h2>Zykluslänge</h2></div>
-        <button id="cycleLengthClose" class="icon-button" type="button" aria-label="Schließen">×</button>
-      </div>
-      <div class="cycle-average-pair">
-        <div><span>Letzte 6 Zyklen</span><strong id="cycleDetailRecentAverage">–</strong></div>
-        <div><span>Gesamte Historie</span><strong id="cycleDetailAllAverage">–</strong></div>
-      </div>
-      <div class="cycle-trend-block">
-        <div class="section-head compact-head"><div><div class="muted">Verlauf</div><h3>Zykluslänge über die Zeit</h3></div><small>Standard: 18 Monate · seitlich wischen</small></div>
-        <div id="cycleTrendScroll" class="cycle-trend-scroll"><svg id="cycleTrendChart" role="img" aria-label="Verlauf der Zykluslängen"></svg></div>
-      </div>
-      <div class="cycle-stats-columns">
-        <div><h3>Letzte 6 Zyklen</h3><div id="cycleRecentStats" class="simple-stats"></div></div>
-        <div><h3>Gesamte Historie</h3><div id="cycleAllStats" class="simple-stats"></div></div>
-      </div>
-      <p class="hint">Die historische Übersicht zeigt die tatsächlich gespeicherten Zykluslängen. Sie verändert keine Prognoseeinstellungen.</p>
-    </div>
-  </dialog>
-
-  <dialog id="importPreviewDialog" class="sheet-dialog wide-dialog">
-    <div class="dialog-panel">
-      <div class="dialog-head sticky-head">
-        <div><div class="muted">Vor dem Import</div><h2>Import prüfen</h2></div>
-        <button id="importPreviewClose" class="icon-button" type="button" aria-label="Schließen">×</button>
-      </div>
-      <div id="importPreviewSummary" class="import-summary"></div>
-      <div id="importConflictSection" class="hidden">
-        <h3>Konflikte</h3>
-        <p class="body-copy">Wähle für jeden Konflikt, welche Version erhalten bleiben soll.</p>
-        <div id="importConflictList" class="import-conflict-list"></div>
-        <div class="mini-actions">
-          <button id="keepAllExisting" class="secondary-button" type="button">Alle vorhandenen behalten</button>
-          <button id="useAllImported" class="secondary-button" type="button">Alle Importwerte verwenden</button>
-        </div>
-      </div>
-      <div class="dialog-actions sticky-actions">
-        <button id="importPreviewCancel" class="secondary-button" type="button">Abbrechen</button>
-        <button id="applyImport" class="primary-button" type="button">Import übernehmen</button>
-      </div>
-    </div>
-  </dialog>
-
-  <dialog id="restorePreviewDialog" class="sheet-dialog">
-    <div class="dialog-panel">
-      <div class="dialog-head sticky-head">
-        <div><div class="muted">Vollständiges Backup</div><h2>Wiederherstellung prüfen</h2></div>
-        <button id="restorePreviewClose" class="icon-button" type="button" aria-label="Schließen">×</button>
-      </div>
-      <div id="restorePreviewContent" class="restore-preview"></div>
-      <p class="hint">Beim Wiederherstellen werden die aktuell lokalen App-Daten ersetzt. Direkt davor wird zusätzlich eine lokale Sicherheitskopie angelegt.</p>
-      <div class="dialog-actions sticky-actions">
-        <button id="restorePreviewCancel" class="secondary-button" type="button">Abbrechen</button>
-        <button id="applyRestore" class="primary-button" type="button">Vollständig wiederherstellen</button>
-      </div>
-    </div>
-  </dialog>
-
-  <script src="app.js"></script>
+</section>
+<section class="view" data-title="Kalender" id="view-calendar">
+<div class="card calendar-card">
+<div class="section-head">
+<div>
+<div class="muted">Monatsansicht</div>
+<h2 id="calendarMonthLabel">–</h2>
+</div>
+<div class="month-controls">
+<button aria-label="Vorheriger Monat" class="icon-button" id="calendarPrevMonth" type="button">‹</button>
+<button aria-label="Nächster Monat" class="icon-button" id="calendarNextMonth" type="button">›</button>
+</div>
+</div>
+<div aria-hidden="true" class="calendar-weekdays">
+<span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span>
+</div>
+<div class="calendar-grid" id="calendarGrid"></div>
+<div class="calendar-legend">
+<span><i class="measurement-marker present"></i>Messung</span>
+<span><i class="measurement-marker missing"></i>keine Messung</span>
+<span><i class="calendar-swatch actual"></i>Periode</span>
+<span><i class="calendar-swatch predicted"></i>Prognose</span>
+<span><i class="calendar-swatch likely"></i>wahrscheinlichster Tag</span>
+</div>
+<div class="prediction-summary" id="predictionSummary"></div>
+<p class="hint">Die Prognose dient der Zyklusplanung und nicht als Grundlage für Verhütungsentscheidungen.</p>
+</div>
+</section>
+<section class="view" data-title="Verlauf" id="view-history">
+<div class="card">
+<div class="section-head">
+<div>
+<div class="muted">Alle Messungen</div>
+<h2>Verlauf</h2>
+</div>
+<button class="small-button" id="addMeasurement" type="button">+ Hinzufügen</button>
+</div>
+<div class="measurement-list" id="measurementList"></div>
+<div class="empty-state" id="historyEmpty">Noch keine Messungen gespeichert.</div>
+</div>
+</section>
+<section class="view" data-title="Daten" id="view-data">
+<div class="card">
+<div class="section-head"><div><div class="muted">Sicherung</div><h2>Import &amp; Export</h2></div></div>
+<p class="body-copy">Die Daten bleiben lokal in diesem Browser. Das vollständige Backup enthält Messwerte, Zervixschleim, Blutungsstärken, Zyklusstarts, Störfaktoren sowie alle Anzeige- und Prognoseeinstellungen.</p>
+<div class="stacked-actions">
+<button class="primary-button" id="exportBackup" type="button">Vollständiges Backup exportieren</button>
+<button class="secondary-button" id="exportCsv" type="button">CSV exportieren</button>
+<button class="secondary-button hidden" id="restoreSafetyCopy" type="button">Lokalen Zustand vor letzter Wiederherstellung öffnen</button>
+<label class="secondary-button file-label">Backup / CSV / Trackle / Apple Health importieren<input accept=".json,.csv,.xml,text/csv,text/xml,application/xml,application/json" hidden="" id="importFile" type="file"/></label>
+</div>
+</div>
+<div class="card subtle-card">
+<h3>Import-Vorschau</h3>
+<p class="body-copy">CSV-, Trackle-CSV- und Apple-Health-Exporte werden vor dem Speichern geprüft. Neue Daten, bereits vorhandene Einträge und Konflikte werden zuerst angezeigt.</p>
+</div>
+<div class="card subtle-card">
+<h3>Datenschutz</h3>
+<p class="body-copy">Diese Version sendet keine Temperatur-, Blutungs- oder Zervixschleimdaten an einen Server. Der Webhost liefert nur die Programmdateien; deine Einträge werden lokal gespeichert.</p>
+</div>
+</section>
+<section class="view" data-title="Einstellungen" id="view-settings">
+<div class="card">
+<div class="section-head"><div><div class="muted">Zyklus</div><h2>Zusätzliche Zyklusstarts</h2></div></div>
+<p class="body-copy">Der erste Tag einer eingetragenen Blutungsphase wird automatisch als Zyklusstart erkannt. Hier kannst du historische Zyklusstarts zusätzlich manuell hinterlegen.</p>
+<div class="inline-form top-gap">
+<input id="cycleStartInput" type="date">
+<button class="small-button" id="addCycleStart" type="button">Hinzufügen</button>
+</input></div>
+<div class="cycle-list" id="cycleStartList"></div>
+</div>
+<div class="card settings-card">
+<div class="section-head"><div><div class="muted">Darstellung</div><h2>Kurve &amp; Punkte</h2></div></div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="visibleDays">Kurvenstreckung</label><output id="visibleDaysValue">14 Tage</output></div>
+<div class="range-with-default" data-range-wrap="visibleDays"><input data-default="14" id="visibleDays" max="40" min="7" step="1" type="range" value="14"/><i class="default-marker" title="Standardwert"></i></div>
+<div class="preview-wrap"><svg aria-label="Beispielkurve für die aktuellen Darstellungseinstellungen" id="settingsPreview" role="img" viewbox="0 0 320 92"></svg></div>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="pointSize">Punktgröße</label><output id="pointSizeValue">7 px</output></div>
+<div class="range-with-default" data-range-wrap="pointSize"><input data-default="7" id="pointSize" max="12" min="4" step="1" type="range" value="7"/><i class="default-marker" title="Standardwert"></i></div>
+</div>
+<div class="range-grid compact-grid">
+<label>Von <input id="yMinInput" inputmode="decimal" step="0.1" type="number" value="35.5"/></label>
+<label>Bis <input id="yMaxInput" inputmode="decimal" step="0.1" type="number" value="37.5"/></label>
+</div>
+<button class="secondary-button" id="saveRange" type="button">Temperaturbereich speichern</button>
+</div>
+<div class="card settings-card">
+<div class="section-head"><div><div class="muted">Farben</div><h2>Design-Presets</h2></div><span class="theme-status" id="themeStatus">Salbei</span></div>
+<div aria-label="Design-Presets" class="theme-presets" id="themePresets"></div>
+<div class="custom-color-row top-gap">
+<label for="customAccent">Eigene App-Farbe</label>
+<input aria-label="Eigene App-Farbe wählen" id="customAccent" type="color" value="#a8c3a0"/>
+</div>
+<div class="color-grid top-gap">
+<label><span>Punktrand</span><input id="pointBorderColor" type="color"/></label>
+<label><span>Neutral</span><input id="pointNeutralColor" type="color"/></label>
+<label><span>Cremig</span><input id="pointCreamyColor" type="color"/></label>
+<label><span>Elastisch</span><input id="pointElasticColor" type="color"/></label>
+</div>
+<p class="hint">Die Farblegende im Temperaturgraphen passt sich automatisch an deine Auswahl an.</p>
+</div>
+<div class="card settings-card">
+<div class="section-head"><div><div class="muted">Messqualität</div><h2>Messzeit &amp; Störfaktoren</h2></div></div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="timeDeviationMinutes">Hinweis bei Messzeit-Abweichung</label><output id="timeDeviationMinutesValue">60 min</output></div>
+<div class="range-with-default" data-range-wrap="timeDeviationMinutes"><input data-default="60" id="timeDeviationMinutes" max="180" min="30" step="15" type="range" value="60"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Bei deutlicher Abweichung von deiner typischen Messzeit erscheint ein Hinweis. Die Messung wird dadurch nicht automatisch als Störfaktor markiert.</small>
+</div>
+<label class="toggle-row top-gap"><input checked="" id="ignoreDisturbedTemps" type="checkbox"/><span>Temperaturmessungen mit Störfaktor für die Prognose ignorieren</span></label>
+</div>
+<div class="card settings-card">
+<div class="section-head"><div><div class="muted">Prognose</div><h2>Einflussfaktoren</h2></div></div>
+<p class="body-copy">Die Markierung am Slider zeigt jeweils den Standardwert. Änderungen wirken nur auf die Periodenprognose im Kalender.</p>
+<div class="forecast-settings">
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastRecentWeight">Gewichtung neuer Zyklen</label><output id="forecastRecentWeightValue">65 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastRecentWeight"><input data-default="65" id="forecastRecentWeight" max="100" min="0" step="5" type="range" value="65"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = jüngere Zyklen zählen stärker als ältere.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastHistoryDepth">Historische Tiefe</label><output id="forecastHistoryDepthValue">8 Zyklen</output></div>
+<div class="range-with-default" data-range-wrap="forecastHistoryDepth"><input data-default="8" id="forecastHistoryDepth" max="24" min="3" step="1" type="range" value="8"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Maximale Anzahl vergangener Zyklen, die berücksichtigt werden.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastOutlierDamping">Ausreißer-Dämpfung</label><output id="forecastOutlierDampingValue">70 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastOutlierDamping"><input data-default="70" id="forecastOutlierDamping" max="100" min="0" step="5" type="range" value="70"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = ungewöhnlich kurze oder lange Zyklen beeinflussen die Schätzung weniger.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastCurrentCycle">Einfluss aktueller Zyklus</label><output id="forecastCurrentCycleValue">40 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastCurrentCycle"><input data-default="40" id="forecastCurrentCycle" max="100" min="0" step="5" type="range" value="40"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = die Prognose reagiert stärker darauf, wie weit der aktuelle Zyklus bereits fortgeschritten ist.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastTemperatureInfluence">Einfluss Temperaturverlauf</label><output id="forecastTemperatureInfluenceValue">50 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastTemperatureInfluence"><input data-default="50" id="forecastTemperatureInfluence" max="100" min="0" step="5" type="range" value="50"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = ein erkannter Temperaturanstieg wirkt stärker auf die zeitliche Einordnung.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastTemperatureSensitivity">Temperaturanstieg-Sensitivität</label><output id="forecastTemperatureSensitivityValue">50 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastTemperatureSensitivity"><input data-default="50" id="forecastTemperatureSensitivity" max="100" min="0" step="5" type="range" value="50"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = kleinere, aber anhaltende Temperaturanstiege werden früher berücksichtigt.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastMucusInfluence">Einfluss Zervixschleim</label><output id="forecastMucusInfluenceValue">25 %</output></div>
+<div class="range-with-default" data-range-wrap="forecastMucusInfluence"><input data-default="25" id="forecastMucusInfluence" max="100" min="0" step="5" type="range" value="25"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Höher = persönliche historische Schleimdaten werden stärker berücksichtigt.</small>
+</div>
+<div class="setting-block">
+<div class="setting-row-head"><label for="forecastWindowDays">Breite Prognosefenster</label><output id="forecastWindowDaysValue">5 Tage</output></div>
+<div class="range-with-default" data-range-wrap="forecastWindowDays"><input data-default="5" id="forecastWindowDays" max="11" min="3" step="2" type="range" value="5"/><i class="default-marker" title="Standardwert"></i></div>
+<small>Bestimmt die Anzahl violett markierter Tage rund um den wahrscheinlichsten Termin.</small>
+</div>
+</div>
+<label class="toggle-row top-gap"><input id="forecastRequireHistory" type="checkbox"/><span>Prognose nur bei ausreichenden Daten anzeigen</span></label>
+<button class="secondary-button top-gap" id="resetForecast" type="button">↻ Zurück auf Standard setzen</button>
+</div>
+<div class="card">
+<div class="section-head"><div><div class="muted">Bluetooth</div><h2>OT30</h2></div></div>
+<p class="body-copy">Service <code>FFF0</code>, Messdaten über <code>FFF1</code> (Indicate). Bekannte Geräte werden beim Start nach Möglichkeit automatisch wiederverbunden.</p>
+<button class="danger-button top-gap" id="forgetDevice" type="button">Gespeicherte Gerätefreigabe vergessen</button>
+</div>
+<div class="card">
+<div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
+<div class="app-info-grid">
+<span>Version</span><strong>5.0</strong>
+<span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
+<span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
+<span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
+<span>Blutungstage</span><strong id="infoBleedingDays">0</strong>
+<span>Erkannte Zyklusstarts</span><strong id="infoCycles">0</strong>
+<span>Lokaler Speicher</span><strong id="infoStorage">0 KB</strong>
+<span>Letzter OT30-Sync</span><strong id="infoLastSync">–</strong>
+<span>Letztes Backup</span><strong id="infoLastBackup">–</strong>
+</div>
+</div>
+</section>
+</main>
+<nav aria-label="Hauptnavigation" class="bottom-nav">
+<button class="nav-item active" data-view="today" type="button"><span>⌂</span><small>Heute</small></button>
+<button class="nav-item" data-view="calendar" type="button"><span>▦</span><small>Kalender</small></button>
+<button class="nav-item" data-view="history" type="button"><span>⌁</span><small>Verlauf</small></button>
+<button class="nav-item" data-view="data" type="button"><span>⇩</span><small>Daten</small></button>
+<button class="nav-item" data-view="settings" type="button"><span>⚙</span><small>Mehr</small></button>
+</nav>
+</div>
+<div class="toast hidden" id="toast" role="status"></div>
+<dialog class="sheet-dialog" id="measurementDialog">
+<form id="measurementForm" novalidate="">
+<div class="dialog-head sticky-head">
+<h2 id="measurementDialogTitle">Eintrag hinzufügen</h2>
+<button aria-label="Schließen" class="icon-button" id="measurementClose" type="button">×</button>
+</div>
+<input id="measurementId" type="hidden"/>
+<label>Datum<input id="measurementDate" type="date"/></label>
+<label>Uhrzeit<input id="measurementTime" step="1" type="time"/></label>
+<div class="inline-notice hidden" id="measurementTimeHint" role="status"></div>
+<label>Temperatur (°C) <span class="optional">optional</span><input id="measurementTemperature" inputmode="decimal" step="0.01" type="number"/></label>
+<label>Zervixschleim <span class="optional">optional</span>
+<select id="measurementMucus">
+<option value="">Keine Angabe</option>
+<option value="creamy">Cremig</option>
+<option value="elastic">Elastisch</option>
+</select>
+</label>
+<fieldset class="disturbance-fieldset">
+<legend>Störfaktor <span class="optional">optional, mehrere möglich</span></legend>
+<div class="disturbance-options">
+<label><input name="disturbance" type="checkbox" value="alcohol"/>Alkohol</label>
+<label><input name="disturbance" type="checkbox" value="late"/>Später gemessen</label>
+<label><input name="disturbance" type="checkbox" value="poor_sleep"/>Schlechter / kurzer Schlaf</label>
+<label><input name="disturbance" type="checkbox" value="night_awake"/>Nachts wach gewesen</label>
+<label><input name="disturbance" type="checkbox" value="illness"/>Krankheit / Fieber</label>
+<label><input name="disturbance" type="checkbox" value="unusual"/>Ungewöhnliche Messbedingungen</label>
+<label><input name="disturbance" type="checkbox" value="other"/>Sonstiges</label>
+</div>
+</fieldset>
+<label>Notiz zum Störfaktor <span class="optional">optional</span><input id="measurementDisturbanceNote" maxlength="160" placeholder="Kurze Notiz" type="text"/></label>
+<p class="hint no-top-margin">Temperatur oder Zervixschleim genügt. Ein vorhandener Tagesdatensatz wird ergänzt statt doppelt angelegt.</p>
+<div class="dialog-actions sticky-actions">
+<button class="secondary-button" id="measurementCancel" type="button">Abbrechen</button>
+<button class="primary-button" id="saveMeasurement" type="submit">Speichern</button>
+</div>
+</form>
+</dialog>
+<dialog class="sheet-dialog" id="dayDialog">
+<form id="dayForm" novalidate="">
+<div class="dialog-head sticky-head">
+<div>
+<div class="muted">Tag bearbeiten</div>
+<h2 id="dayDialogTitle">–</h2>
+</div>
+<button aria-label="Schließen" class="icon-button" id="dayClose" type="button">×</button>
+</div>
+<input id="dayDate" type="hidden"/>
+<div>
+<label class="field-title" for="dayBleeding">Blutungsstärke</label>
+<select id="dayBleeding">
+<option value="">Keine Blutung</option>
+<option value="light">Leicht</option>
+<option value="medium">Mittel</option>
+<option value="heavy">Stark</option>
+</select>
+</div>
+<div>
+<label class="field-title" for="dayMucus">Zervixschleim</label>
+<select id="dayMucus">
+<option value="">Keine Angabe</option>
+<option value="creamy">Cremig</option>
+<option value="elastic">Elastisch</option>
+</select>
+</div>
+<div class="day-measurements-head">
+<span class="field-title">Temperaturmessungen</span>
+<button class="text-button" id="addDayMeasurement" type="button">+ Temperatur</button>
+</div>
+<div class="day-measurements" id="dayMeasurements"></div>
+<div class="hint" id="dayNoMeasurement">Für diesen Tag ist keine Temperaturmessung vorhanden.</div>
+<div class="dialog-actions sticky-actions">
+<button class="secondary-button" id="dayCancel" type="button">Abbrechen</button>
+<button class="primary-button" type="submit">Speichern</button>
+</div>
+</form>
+</dialog>
+<dialog class="sheet-dialog wide-dialog" id="cycleLengthDialog">
+<div class="dialog-panel">
+<div class="dialog-head sticky-head">
+<div><div class="muted">Historische Übersicht</div><h2>Zykluslänge</h2></div>
+<button aria-label="Schließen" class="icon-button" id="cycleLengthClose" type="button">×</button>
+</div>
+<div class="cycle-average-pair">
+<div><span>Letzte 6 Zyklen</span><strong id="cycleDetailRecentAverage">–</strong></div>
+<div><span>Gesamte Historie</span><strong id="cycleDetailAllAverage">–</strong></div>
+</div>
+<div class="cycle-trend-block">
+<div class="section-head compact-head"><div><div class="muted">Verlauf</div><h3>Zykluslänge über die Zeit</h3></div><small>Standard: 18 Monate · seitlich wischen</small></div>
+<div class="cycle-trend-scroll" id="cycleTrendScroll"><svg aria-label="Verlauf der Zykluslängen" id="cycleTrendChart" role="img"></svg></div>
+</div>
+<div class="cycle-stats-columns">
+<div><h3>Letzte 6 Zyklen</h3><div class="simple-stats" id="cycleRecentStats"></div></div>
+<div><h3>Gesamte Historie</h3><div class="simple-stats" id="cycleAllStats"></div></div>
+</div>
+<p class="hint">Die historische Übersicht zeigt die tatsächlich gespeicherten Zykluslängen. Sie verändert keine Prognoseeinstellungen.</p>
+</div>
+</dialog>
+<dialog class="sheet-dialog wide-dialog" id="importPreviewDialog">
+<div class="dialog-panel">
+<div class="dialog-head sticky-head">
+<div><div class="muted">Vor dem Import</div><h2>Import prüfen</h2></div>
+<button aria-label="Schließen" class="icon-button" id="importPreviewClose" type="button">×</button>
+</div>
+<div class="import-summary" id="importPreviewSummary"></div>
+<div class="hidden" id="importConflictSection">
+<h3>Konflikte</h3>
+<p class="body-copy">Wähle für jeden Konflikt, welche Version erhalten bleiben soll.</p>
+<div class="import-conflict-list" id="importConflictList"></div>
+<div class="mini-actions">
+<button class="secondary-button" id="keepAllExisting" type="button">Alle vorhandenen behalten</button>
+<button class="secondary-button" id="useAllImported" type="button">Alle Importwerte verwenden</button>
+</div>
+</div>
+<div class="dialog-actions sticky-actions">
+<button class="secondary-button" id="importPreviewCancel" type="button">Abbrechen</button>
+<button class="primary-button" id="applyImport" type="button">Import übernehmen</button>
+</div>
+</div>
+</dialog>
+<dialog class="sheet-dialog" id="restorePreviewDialog">
+<div class="dialog-panel">
+<div class="dialog-head sticky-head">
+<div><div class="muted">Vollständiges Backup</div><h2>Wiederherstellung prüfen</h2></div>
+<button aria-label="Schließen" class="icon-button" id="restorePreviewClose" type="button">×</button>
+</div>
+<div class="restore-preview" id="restorePreviewContent"></div>
+<p class="hint">Beim Wiederherstellen werden die aktuell lokalen App-Daten ersetzt. Direkt davor wird zusätzlich eine lokale Sicherheitskopie angelegt.</p>
+<div class="dialog-actions sticky-actions">
+<button class="secondary-button" id="restorePreviewCancel" type="button">Abbrechen</button>
+<button class="primary-button" id="applyRestore" type="button">Vollständig wiederherstellen</button>
+</div>
+</div>
+</dialog>
+<script src="app.js"></script>
 </body>
 </html>
