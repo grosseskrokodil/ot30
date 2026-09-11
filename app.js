@@ -1,7 +1,7 @@
 const OT30_SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
-const STORAGE_KEY = 'ot30-basal-v3';
-const LEGACY_KEYS = ['ot30-basal-v2', 'ot30-basal-v1'];
+const STORAGE_KEY = 'ot30-basal-v4';
+const LEGACY_KEYS = ['ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
 
 const DEFAULT_SETTINGS = {
@@ -26,6 +26,10 @@ const DEFAULT_SETTINGS = {
     mucusInfluence: 25,
     windowDays: 5,
     requireHistory: false,
+  },
+  quality: {
+    timeDeviationMinutes: 60,
+    ignoreDisturbedTemps: true,
   },
   lastBackup: null,
   paletteAdjusted: false,
@@ -482,6 +486,10 @@ function renderContinuousChart() {
       c.addEventListener('click',()=>showChartTooltip(p,W,H));
       c.addEventListener('touchstart',()=>showChartTooltip(p,W,H),{passive:true});
       svg.appendChild(c);
+      if (measurementIsDisturbed(p.m)) {
+        const flag=svgEl('text',{x:p.x+Number(state.settings.pointSize)+3,y:p.y-Number(state.settings.pointSize)-2,fill:'#815237','font-size':'13','font-weight':'900','text-anchor':'middle','pointer-events':'none'});
+        flag.textContent='!'; svg.appendChild(flag);
+      }
     });
   }
 
@@ -501,7 +509,10 @@ function showChartTooltip(p,W,H) {
   const mucus=mucusForDate(p.m.date);
   const bleeding=state.dayData[p.m.date]?.bleeding?`<br>Blutung: ${bleedingLabel(state.dayData[p.m.date].bleeding)}`:'';
   if (p.mucusOnly) tip.innerHTML=`<strong>${mucusLabel(mucus)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date)}<br>Keine Temperaturmessung${bleeding}`;
-  else tip.innerHTML=`<strong>${tempLabel(p.m.temperature)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date)} · ${p.m.time.slice(0,5)}${mucus?` · ${mucusLabel(mucus)}`:''}${bleeding}`;
+  else {
+    const disturbance=measurementIsDisturbed(p.m)?`<br><strong>! Störfaktor:</strong> ${escapeHtml(disturbanceText(p.m))}`:'';
+    tip.innerHTML=`<strong>${tempLabel(p.m.temperature)}</strong><br>${zt?`ZT ${zt} · `:''}${formatDate(p.m.date)} · ${p.m.time.slice(0,5)}${mucus?` · ${mucusLabel(mucus)}`:''}${bleeding}${disturbance}`;
+  }
   tip.style.left=`${x}px`; tip.style.top=`${y}px`; tip.classList.remove('hidden');
   clearTimeout(tip._timer); tip._timer=setTimeout(()=>tip.classList.add('hidden'),3500);
 }
@@ -959,8 +970,8 @@ function download(filename, content, type) {
 
 function exportBackup() {
   state.settings.lastBackup=new Date().toISOString(); persist(); renderAppInfo();
-  const payload={version:3,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
-  download(`ot30-backup-v3-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
+  const payload={version:4,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  download(`ot30-backup-v4-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
 }
 
 function csvCell(v) { return String(v??'').replaceAll(';',',').replaceAll('\n',' '); }
@@ -979,7 +990,7 @@ function exportCsv() {
       rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v3-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v4-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeMucusImport(value) {
@@ -1136,6 +1147,797 @@ function wireUi() {
   el('forgetDevice').addEventListener('click',()=>{ state.device=null; if (state.reconnectTimer) clearTimeout(state.reconnectTimer); toast('Lokale Geräteauswahl gelöscht. Browser-Berechtigungen können weiterhin bestehen.'); });
   document.addEventListener('visibilitychange',()=>{ if (document.visibilityState==='visible' && state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{}); });
   window.addEventListener('resize',()=>{ clearTimeout(state._resizeTimer); state._resizeTimer=setTimeout(()=>{ renderContinuousChart(); drawSettingsPreview(); },120); });
+}
+
+
+/* --------------------------- V4 additions --------------------------- */
+
+const DISTURBANCE_LABELS = {
+  alcohol: 'Alkohol',
+  late: 'Später gemessen',
+  poor_sleep: 'Schlechter / kurzer Schlaf',
+  night_awake: 'Nachts wach gewesen',
+  illness: 'Krankheit / Fieber',
+  unusual: 'Ungewöhnliche Messbedingungen',
+  other: 'Sonstiges',
+};
+
+function escapeHtml(value) {
+  return String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+}
+
+function mergeSettings(saved={}) {
+  return {
+    ...structuredCloneSafe(DEFAULT_SETTINGS),
+    ...saved,
+    colors: { ...DEFAULT_SETTINGS.colors, ...(saved.colors || {}) },
+    forecast: { ...DEFAULT_SETTINGS.forecast, ...(saved.forecast || {}) },
+    quality: { ...DEFAULT_SETTINGS.quality, ...(saved.quality || {}) },
+  };
+}
+
+function normalizeMeasurement(m) {
+  const timeRaw = m.time || '00:00:00';
+  const time = timeRaw.length === 5 ? `${timeRaw}:00` : timeRaw;
+  const mucus = ['creamy','elastic'].includes(m.mucus) ? m.mucus : null;
+  const disturbances = Array.isArray(m.disturbances)
+    ? [...new Set(m.disturbances.filter(x => DISTURBANCE_LABELS[x]))]
+    : [];
+  return {
+    id: m.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    date: m.date,
+    time,
+    temperature: Number(m.temperature),
+    mucus,
+    disturbances,
+    disturbanceNote: String(m.disturbanceNote || '').slice(0,160),
+    source: m.source || 'manual',
+  };
+}
+
+function persist() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    version: 4,
+    measurements: state.measurements,
+    cycleStarts: state.cycleStarts,
+    dayData: state.dayData,
+    settings: state.settings,
+    lastSync: state.lastSync,
+  }));
+}
+
+function measurementIsDisturbed(m) {
+  return Boolean(m && Array.isArray(m.disturbances) && m.disturbances.length);
+}
+
+function disturbanceText(m) {
+  if (!measurementIsDisturbed(m)) return '';
+  const labels=m.disturbances.map(x=>DISTURBANCE_LABELS[x]).filter(Boolean);
+  const note=String(m.disturbanceNote||'').trim();
+  return `${labels.join(', ')}${note?` · ${note}`:''}`;
+}
+
+function cycleTemperatureSeries(start,end) {
+  const byDate=new Map();
+  state.measurements
+    .filter(m=>m.date>=start && (!end || m.date<end))
+    .filter(m=>!state.settings.quality.ignoreDisturbedTemps || !measurementIsDisturbed(m))
+    .sort((a,b)=>measurementDate(a)-measurementDate(b))
+    .forEach(m=>{ if (!byDate.has(m.date)) byDate.set(m.date,m.temperature); });
+  return [...byDate.entries()].map(([date,temp])=>({date,temp})).sort((a,b)=>a.date.localeCompare(b.date));
+}
+
+function renderLatest() {
+  const latest = state.measurements.slice().sort((a,b) => measurementDate(b) - measurementDate(a))[0];
+  if (!latest) {
+    el('latestTemperature').textContent = '–';
+    el('latestMeta').textContent = 'Noch keine Messung gespeichert';
+    el('cycleBadge').textContent = 'ZT –';
+    if (el('latestTimeHint')) el('latestTimeHint').classList.add('hidden');
+    return;
+  }
+  el('latestTemperature').textContent = tempLabel(latest.temperature);
+  const mucus = mucusForDate(latest.date) ? ` · ${mucusLabel(mucusForDate(latest.date))}` : '';
+  const disturbed=measurementIsDisturbed(latest)?' · ! Störfaktor':'';
+  el('latestMeta').textContent = `${formatDate(latest.date)} · ${latest.time.slice(0,5)} Uhr${mucus}${disturbed}`;
+  const zt = cycleDayFor(latest.date);
+  el('cycleBadge').textContent = zt ? `ZT ${zt}` : 'ZT –';
+  const hint=el('latestTimeHint');
+  if (hint) {
+    const info=measurementTimeDeviation(latest.id,latest.time);
+    if (info?.isUnusual) {
+      const mins=Math.abs(Math.round(info.delta)), hrs=Math.floor(mins/60),rest=mins%60;
+      const duration=hrs?`${hrs} h${rest?` ${rest} min`:''}`:`${rest} min`;
+      hint.textContent=`Messzeit-Hinweis: ${duration} ${info.delta>0?'später':'früher'} als üblich. Nicht automatisch als Störfaktor markiert.`;
+      hint.classList.remove('hidden');
+    } else { hint.classList.add('hidden'); hint.textContent=''; }
+  }
+}
+
+function renderHistory() {
+  const list=el('measurementList'); list.innerHTML='';
+  const sorted=state.measurements.slice().sort((a,b)=>measurementDate(b)-measurementDate(a));
+  el('historyEmpty').classList.toggle('hidden', sorted.length>0);
+  sorted.forEach(m => {
+    const row=document.createElement('div'); row.className='measurement-row';
+    const zt=cycleDayFor(m.date); const mucus=mucusForDate(m.date);
+    const mucusPill=mucus?`<span class="mucus-pill ${mucus}">${mucusLabel(mucus)}</span>`:'';
+    const disturbance=measurementIsDisturbed(m)?`<span class="disturbance-badge" title="${disturbanceText(m).replaceAll('"','&quot;')}">! Störfaktor</span>`:'';
+    row.innerHTML=`<div class="measurement-main"><strong>${tempLabel(m.temperature)}</strong><small>${formatDate(m.date)} · ${m.time.slice(0,5)} Uhr${zt?` · ZT ${zt}`:''}${m.source==='OT30'?' · OT30':''}</small>${mucusPill}${disturbance}</div><div class="measurement-actions"><button data-edit="${m.id}" aria-label="Bearbeiten">✎</button><button data-delete="${m.id}" aria-label="Löschen">×</button></div>`;
+    list.appendChild(row);
+  });
+  list.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>openMeasurementDialog(b.dataset.edit)));
+  list.querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',()=>deleteMeasurement(b.dataset.delete)));
+}
+
+function minutesFromTime(time) {
+  const [h=0,m=0]=String(time||'').split(':').map(Number);
+  if (!Number.isFinite(h)||!Number.isFinite(m)) return null;
+  return h*60+m;
+}
+
+function formatMinutesAsTime(minutes) {
+  minutes=((Math.round(minutes)%1440)+1440)%1440;
+  return `${String(Math.floor(minutes/60)).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`;
+}
+
+function typicalMeasurementMinutes(excludeId=null) {
+  const values=state.measurements
+    .filter(m=>m.id!==excludeId && !measurementIsDisturbed(m) && m.time && !m.time.startsWith('00:00'))
+    .sort((a,b)=>measurementDate(b)-measurementDate(a))
+    .slice(0,30)
+    .map(m=>minutesFromTime(m.time))
+    .filter(Number.isFinite);
+  if (values.length<5) return null;
+  return median(values);
+}
+
+function measurementTimeDeviation(excludeId=null,time=null) {
+  const typical=typicalMeasurementMinutes(excludeId);
+  const current=minutesFromTime(time);
+  if (typical===null || current===null) return null;
+  let delta=current-typical;
+  if (delta>720) delta-=1440;
+  if (delta<-720) delta+=1440;
+  const threshold=Number(state.settings.quality.timeDeviationMinutes)||60;
+  return {typical,current,delta,threshold,isUnusual:Math.abs(delta)>=threshold};
+}
+
+function updateMeasurementTimeHint() {
+  const box=el('measurementTimeHint'); if (!box) return;
+  const info=measurementTimeDeviation(el('measurementId').value||null,el('measurementTime').value);
+  if (!info || !info.isUnusual) { box.classList.add('hidden'); box.textContent=''; return; }
+  const mins=Math.abs(Math.round(info.delta));
+  const hrs=Math.floor(mins/60), rest=mins%60;
+  const duration=hrs?`${hrs} h${rest?` ${rest} min`:''}`:`${rest} min`;
+  const direction=info.delta>0?'später':'früher';
+  box.textContent=`Hinweis: Diese Messzeit liegt ${duration} ${direction} als für dich üblich (typisch etwa ${formatMinutesAsTime(info.typical)} Uhr). Die Messung wird dadurch nicht automatisch als Störfaktor markiert.`;
+  box.classList.remove('hidden');
+}
+
+function openMeasurementDialog(id=null, presetDate=null, returnToDay=false) {
+  const dlg=el('measurementDialog');
+  const m=id ? state.measurements.find(x=>x.id===id) : null;
+  const date=m?.date||presetDate||localDateKey(new Date());
+  state.returnToDayDate=returnToDay?date:null;
+  el('measurementDialogTitle').textContent=m?'Messung bearbeiten':'Eintrag hinzufügen';
+  el('measurementId').value=m?.id||'';
+  const now=new Date();
+  el('measurementDate').value=date;
+  el('measurementTime').value=(m?.time||now.toTimeString().slice(0,8));
+  el('measurementTemperature').value=m?.temperature??'';
+  el('measurementMucus').value=mucusForDate(date)||'';
+  document.querySelectorAll('input[name="disturbance"]').forEach(cb=>{ cb.checked=Boolean(m?.disturbances?.includes(cb.value)); });
+  el('measurementDisturbanceNote').value=m?.disturbanceNote||'';
+  updateMeasurementTimeHint();
+  dlg.showModal();
+}
+
+function openDayDialog(dateStr) {
+  const dlg=el('dayDialog');
+  el('dayDate').value=dateStr;
+  el('dayDialogTitle').textContent=formatDate(dateStr,{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'});
+  el('dayBleeding').value=state.dayData[dateStr]?.bleeding||'';
+  el('dayMucus').value=state.dayData[dateStr]?.mucus||'';
+  const items=measurementsForDate(dateStr); const container=el('dayMeasurements'); container.innerHTML='';
+  el('dayNoMeasurement').classList.toggle('hidden',items.length>0);
+  items.forEach(m=>{
+    const row=document.createElement('div'); row.className='day-measurement-row';
+    const flag=measurementIsDisturbed(m)?' · ! Störfaktor':'';
+    row.innerHTML=`<div><strong>${tempLabel(m.temperature)}</strong><small>${m.time.slice(0,5)} Uhr${m.source==='OT30'?' · OT30':''}${flag}</small></div><button type="button" data-day-edit="${m.id}" aria-label="Temperatur bearbeiten">✎</button>`;
+    container.appendChild(row);
+  });
+  container.querySelectorAll('[data-day-edit]').forEach(b=>b.addEventListener('click',()=>{
+    saveDayDialog({silent:true});
+    dlg.close();
+    openMeasurementDialog(b.dataset.dayEdit,dateStr,true);
+  }));
+  dlg.showModal();
+}
+
+function saveManualMeasurement() {
+  const id=el('measurementId').value;
+  const date=el('measurementDate').value;
+  const timeRaw=el('measurementTime').value;
+  const tempRaw=String(el('measurementTemperature').value||'').trim();
+  const mucus=el('measurementMucus').value||null;
+  const disturbances=[...document.querySelectorAll('input[name="disturbance"]:checked')].map(x=>x.value);
+  const disturbanceNote=el('measurementDisturbanceNote').value.trim();
+  if (!isDateKey(date)) { toast('Bitte ein Datum wählen.'); return false; }
+  if (!tempRaw && !mucus) { toast('Bitte Temperatur oder Zervixschleim eintragen.'); return false; }
+
+  const existingDay=state.dayData[date]||{};
+  setDayData(date,{bleeding:existingDay.bleeding||null,mucus});
+
+  if (id && !tempRaw) {
+    state.measurements=state.measurements.filter(x=>x.id!==id);
+  } else if (tempRaw) {
+    const temp=Number(tempRaw.replace(',','.'));
+    if (!Number.isFinite(temp)) { toast('Bitte eine gültige Temperatur eingeben.'); return false; }
+    const time=(timeRaw||'00:00:00');
+    const m=normalizeMeasurement({
+      id:id||undefined,date,time,temperature:temp,disturbances,disturbanceNote,
+      source:id ? (state.measurements.find(x=>x.id===id)?.source||'manual') : 'manual'
+    });
+    if (id) {
+      const idx=state.measurements.findIndex(x=>x.id===id); if (idx>=0) state.measurements[idx]=m;
+    } else if (!upsertMeasurement(m)) { toast('Diese Messung ist bereits vorhanden.'); return false; }
+  }
+
+  state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); persist(); renderAll(); return true;
+}
+
+function completedCycles() {
+  const starts=effectiveCycleStarts();
+  const out=[];
+  for (let i=0;i<starts.length-1;i++) {
+    const length=diffDays(starts[i],starts[i+1]);
+    if (length<=0 || length>120) continue;
+    out.push({start:starts[i],end:starts[i+1],length,index:i+1});
+  }
+  return out;
+}
+
+function cycleStats(cycles) {
+  const lengths=cycles.map(c=>c.length);
+  if (!lengths.length) return null;
+  const avg=lengths.reduce((a,b)=>a+b,0)/lengths.length;
+  const med=median(lengths);
+  const madMean=lengths.reduce((sum,v)=>sum+Math.abs(v-avg),0)/lengths.length;
+  const variation=madMean<=1.5?'gering':madMean<=3?'mittel':'hoch';
+  return {count:lengths.length,avg,median:med,min:Math.min(...lengths),max:Math.max(...lengths),deviation:madMean,variation};
+}
+
+function formatOneDecimal(v) { return Number(v).toFixed(1).replace('.',','); }
+
+function renderCycleLengthCard() {
+  const cycles=completedCycles();
+  const scale=el('cycleLengthScale'), empty=el('cycleLengthEmpty');
+  if (cycles.length<6) {
+    scale.classList.add('hidden'); empty.classList.remove('hidden');
+    empty.textContent=`Noch nicht genügend abgeschlossene Zyklen für den 6-Zyklen-Durchschnitt (${cycles.length}/6).`;
+    return;
+  }
+  const recent=cycles.slice(-6);
+  const avg=recent.reduce((s,c)=>s+c.length,0)/6;
+  let minDay=Math.max(1,Math.floor(avg)-4), maxDay=minDay+8;
+  if (avg>maxDay-.2) { maxDay=Math.ceil(avg)+4; minDay=maxDay-8; }
+  const days=[]; for(let d=minDay;d<=maxDay;d++) days.push(d);
+  const squares=el('cycleLengthSquares'),labels=el('cycleLengthLabels'); squares.innerHTML=''; labels.innerHTML='';
+  days.forEach(d=>{ const sq=document.createElement('span'); sq.title=`${d} Tage`; squares.appendChild(sq); const lab=document.createElement('span'); lab.textContent=d; labels.appendChild(lab); });
+  scale.style.setProperty('--square-count',String(days.length));
+  const position=((avg-minDay+.5)/days.length)*100;
+  scale.style.setProperty('--pointer-left',`${clamp(position,2,98)}%`);
+  el('cycleLengthAverage').textContent=`${formatOneDecimal(avg)} Tage`;
+  empty.classList.add('hidden'); scale.classList.remove('hidden');
+}
+
+function latestCompletedCycleSummary() {
+  const cycles=completedCycles(); if (!cycles.length) return null;
+  const c=cycles.at(-1);
+  const temps=state.measurements.filter(m=>m.date>=c.start && m.date<c.end);
+  const clean=temps.filter(m=>!measurementIsDisturbed(m));
+  const mucusDays=Object.keys(state.dayData).filter(d=>d>=c.start && d<c.end && state.dayData[d]?.mucus).length;
+  const rise=detectTemperatureRise(c.start,c.end);
+  return {...c,tempCount:temps.length,cleanCount:clean.length,mucusDays,rise};
+}
+
+function renderCycleSummary() {
+  const card=el('cycleSummaryCard'),box=el('cycleSummaryContent');
+  const s=latestCompletedCycleSummary();
+  if (!s) { card.classList.add('hidden'); box.innerHTML=''; return; }
+  const riseText=s.rise?`Erkannt ab ZT ${diffDays(s.start,s.rise)+1}`:'Nicht sicher erkannt';
+  box.innerHTML=`
+    <div class="cycle-summary-item"><span>Zykluslänge</span><strong>${s.length} Tage</strong></div>
+    <div class="cycle-summary-item"><span>Temperaturmessungen</span><strong>${s.tempCount}</strong></div>
+    <div class="cycle-summary-item"><span>Störungsfreie Messungen</span><strong>${s.cleanCount}</strong></div>
+    <div class="cycle-summary-item"><span>Tage mit Zervixschleim</span><strong>${s.mucusDays}</strong></div>
+    <div class="cycle-summary-item wide"><span>Temperaturanstieg</span><strong>${riseText}</strong></div>`;
+  card.classList.remove('hidden');
+}
+
+function statsHtml(stats) {
+  if (!stats) return '<span>Keine Daten</span><strong>–</strong>';
+  return `
+    <span>Durchschnitt</span><strong>${formatOneDecimal(stats.avg)} Tage</strong>
+    <span>Median</span><strong>${String(stats.median).replace('.',',')} Tage</strong>
+    <span>Kürzester</span><strong>${stats.min} Tage</strong>
+    <span>Längster</span><strong>${stats.max} Tage</strong>
+    <span>Typische Abweichung</span><strong>±${formatOneDecimal(stats.deviation)} Tage</strong>
+    <span>Schwankung</span><strong>${stats.variation}</strong>`;
+}
+
+function monthsBetweenDates(a,b) {
+  const da=parseLocalDate(a), db=parseLocalDate(b);
+  return (db.getFullYear()-da.getFullYear())*12 + db.getMonth()-da.getMonth() + (db.getDate()-da.getDate())/30.44;
+}
+
+function renderCycleTrendChart() {
+  const cycles=completedCycles(); const svg=el('cycleTrendChart'); const scroller=el('cycleTrendScroll');
+  svg.innerHTML='';
+  const viewport=Math.max(300,scroller.clientWidth||320),H=250,L=42,R=18,T=18,B=42;
+  if (!cycles.length) {
+    svg.setAttribute('width',viewport); svg.setAttribute('height',H);
+    const txt=svgEl('text',{x:viewport/2,y:H/2,'text-anchor':'middle',fill:themeValue('muted')||'#777','font-size':'13'}); txt.textContent='Noch keine abgeschlossenen Zyklen.'; svg.appendChild(txt); return;
+  }
+  const latestEnd=cycles.at(-1).end;
+  const firstEnd=cycles[0].end;
+  const earliestWindow=addDays(latestEnd,-Math.round(18*30.44));
+  const chartStart=firstEnd<earliestWindow?firstEnd:earliestWindow;
+  const totalMonths=Math.max(18,monthsBetweenDates(chartStart,latestEnd)+1);
+  const pxPerMonth=(viewport-L-R)/18;
+  const W=Math.max(viewport,L+R+totalMonths*pxPerMonth);
+  const x=date=>L+monthsBetweenDates(chartStart,date)*pxPerMonth;
+  const lengths=cycles.map(c=>c.length), rawMin=Math.min(...lengths),rawMax=Math.max(...lengths);
+  const yMin=Math.max(1,Math.floor(rawMin-2)),yMax=Math.ceil(rawMax+2);
+  const y=v=>T+(yMax-v)/(Math.max(1,yMax-yMin))*(H-T-B);
+  svg.setAttribute('width',W); svg.setAttribute('height',H); svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  for(let i=0;i<=4;i++){
+    const val=yMin+(yMax-yMin)*i/4,yy=y(val);
+    svg.appendChild(svgEl('line',{x1:L,y1:yy,x2:W-R,y2:yy,stroke:'#dfe5df','stroke-width':'1'}));
+    const t=svgEl('text',{x:L-7,y:yy+4,'text-anchor':'end',fill:'#788078','font-size':'10'}); t.textContent=String(Math.round(val)); svg.appendChild(t);
+  }
+  let cursor=new Date(parseLocalDate(chartStart).getFullYear(),parseLocalDate(chartStart).getMonth(),1);
+  const endDate=parseLocalDate(latestEnd);
+  while(cursor<=endDate){
+    const key=localDateKey(cursor),xx=x(key);
+    const t=svgEl('text',{x:xx,y:H-13,'text-anchor':'middle',fill:'#7a817b','font-size':'10'});
+    t.textContent=cursor.toLocaleDateString('de-DE',{month:'short',year:cursor.getMonth()===0?'2-digit':undefined}); svg.appendChild(t);
+    cursor=new Date(cursor.getFullYear(),cursor.getMonth()+3,1);
+  }
+  const pts=cycles.map(c=>({c,x:x(c.end),y:y(c.length)}));
+  const path=svgEl('path',{fill:'none',stroke:themeValue('dark'),'stroke-width':'3','stroke-linecap':'round','stroke-linejoin':'round'});
+  path.setAttribute('d',pts.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' ')); svg.appendChild(path);
+  pts.forEach(p=>{
+    const dot=svgEl('circle',{cx:p.x,cy:p.y,r:'5',fill:'white',stroke:themeValue('dark'),'stroke-width':'3'}); svg.appendChild(dot);
+    const title=svgEl('title'); title.textContent=`${p.c.length} Tage · abgeschlossen ${formatDate(p.c.end)}`; dot.appendChild(title);
+  });
+  requestAnimationFrame(()=>{ scroller.scrollLeft=Math.max(0,scroller.scrollWidth-scroller.clientWidth); });
+}
+
+function openCycleLengthDialog() {
+  const cycles=completedCycles(); const recent=cycles.slice(-6);
+  const allStats=cycleStats(cycles), recentStats=cycles.length>=6?cycleStats(recent):null;
+  el('cycleDetailRecentAverage').textContent=recentStats?`${formatOneDecimal(recentStats.avg)} Tage`:'Noch keine 6 Zyklen';
+  el('cycleDetailAllAverage').textContent=allStats?`${formatOneDecimal(allStats.avg)} Tage`:'–';
+  el('cycleRecentStats').innerHTML=statsHtml(recentStats);
+  el('cycleAllStats').innerHTML=statsHtml(allStats);
+  el('cycleLengthDialog').showModal();
+  requestAnimationFrame(renderCycleTrendChart);
+}
+
+function backupAgeDays() {
+  if (!state.settings.lastBackup) return null;
+  const t=new Date(state.settings.lastBackup); if (Number.isNaN(t.getTime())) return null;
+  return Math.max(0,Math.floor((Date.now()-t.getTime())/DAY_MS));
+}
+
+function renderBackupStatus() {
+  const card=el('backupStatusCard'),text=el('backupStatusText'),detail=el('backupStatusDetail'),icon=el('backupStatusIcon'),button=el('backupNowHome');
+  const age=backupAgeDays();
+  card.classList.remove('backup-fresh','backup-warning','backup-due');
+  if (age===null) {
+    card.classList.add('backup-due'); text.textContent='Noch kein Backup'; detail.textContent='Erstelle ein vollständiges Backup und sichere es in iCloud Drive.'; icon.textContent='!'; button.classList.remove('hidden'); return;
+  }
+  text.textContent=age===0?'Backup heute ✓':`Backup vor ${age} ${age===1?'Tag':'Tagen'} ${age<21?'✓':''}`;
+  if (age>=30) {
+    card.classList.add('backup-due'); detail.textContent='Dein Monatsbackup ist fällig. Sichere jetzt eine neue Datei in iCloud Drive.'; icon.textContent='!'; button.classList.remove('hidden');
+  } else if (age>=21) {
+    card.classList.add('backup-warning'); detail.textContent='Das nächste Monatsbackup wird bald fällig.'; icon.textContent='•'; button.classList.remove('hidden');
+  } else {
+    card.classList.add('backup-fresh'); detail.textContent='Dein vollständiges App-Backup ist aktuell.'; icon.textContent='✓'; button.classList.add('hidden');
+  }
+}
+
+function fullStatePayload(exportedAt=new Date().toISOString()) {
+  return {backupVersion:1,version:4,appVersion:'4.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+}
+
+async function exportBackup() {
+  const exportedAt=new Date().toISOString();
+  const payload=fullStatePayload(exportedAt);
+  payload.settings={...structuredCloneSafe(state.settings),lastBackup:exportedAt};
+  const content=JSON.stringify(payload,null,2);
+  const filename=`ot30-backup-v4-${localDateKey(new Date())}.json`;
+  const blob=new Blob([content],{type:'application/json'});
+  let completed=false;
+  try {
+    const file=new File([blob],filename,{type:'application/json'});
+    if (navigator.share && (!navigator.canShare || navigator.canShare({files:[file]}))) {
+      await navigator.share({files:[file],title:'OT30 Vollbackup',text:'In „Dateien“ sichern und iCloud Drive auswählen.'});
+      completed=true;
+    } else {
+      download(filename,content,'application/json'); completed=true;
+      toast('Backup erstellt. Bitte die Datei in iCloud Drive sichern.');
+    }
+  } catch (e) {
+    if (e?.name==='AbortError') return;
+    download(filename,content,'application/json'); completed=true;
+    toast('Backup erstellt. Bitte die Datei in iCloud Drive sichern.');
+  }
+  if (completed) {
+    state.settings.lastBackup=exportedAt; persist(); renderBackupStatus(); renderAppInfo();
+  }
+}
+
+function renderAppInfo() {
+  const mucusDays=Object.values(state.dayData).filter(v=>v?.mucus).length;
+  const bleedingDays=Object.values(state.dayData).filter(v=>v?.bleeding).length;
+  el('infoMeasurements').textContent=state.measurements.length;
+  if (el('infoDisturbed')) el('infoDisturbed').textContent=state.measurements.filter(measurementIsDisturbed).length;
+  el('infoMucusDays').textContent=mucusDays;
+  el('infoBleedingDays').textContent=bleedingDays;
+  el('infoCycles').textContent=effectiveCycleStarts().length;
+  const bytes=new Blob([localStorage.getItem(STORAGE_KEY)||'']).size;
+  el('infoStorage').textContent=bytes<1024?`${bytes} B`:`${(bytes/1024).toFixed(1).replace('.',',')} KB`;
+  el('infoLastSync').textContent=state.lastSync?new Date(state.lastSync).toLocaleString('de-DE'):'–';
+  el('infoLastBackup').textContent=state.settings.lastBackup?new Date(state.settings.lastBackup).toLocaleString('de-DE'):'–';
+}
+
+function renderSettings() {
+  el('yMinInput').value=state.settings.yMin;
+  el('yMaxInput').value=state.settings.yMax;
+  el('visibleDays').value=state.settings.visibleDays;
+  el('visibleDaysValue').textContent=`${state.settings.visibleDays} Tage`;
+  el('pointSize').value=state.settings.pointSize;
+  el('pointSizeValue').textContent=`${state.settings.pointSize} px`;
+  el('pointBorderColor').value=state.settings.colors.pointBorder;
+  el('pointNeutralColor').value=state.settings.colors.pointNeutral;
+  el('pointCreamyColor').value=state.settings.colors.creamy;
+  el('pointElasticColor').value=state.settings.colors.elastic;
+  el('customAccent').value=state.settings.customAccent || (THEME_PRESETS[state.settings.theme]?.primary || '#a8c3a0');
+  el('timeDeviationMinutes').value=state.settings.quality.timeDeviationMinutes;
+  el('timeDeviationMinutesValue').textContent=`${state.settings.quality.timeDeviationMinutes} min`;
+  el('ignoreDisturbedTemps').checked=Boolean(state.settings.quality.ignoreDisturbedTemps);
+  renderThemePresets(); renderForecastControls(); positionDefaultMarkers(); drawSettingsPreview(); renderAppInfo();
+}
+
+function renderSafetyCopyButton() {
+  const b=el('restoreSafetyCopy'); if(!b) return;
+  b.classList.toggle('hidden',!localStorage.getItem('ot30-basal-v4-pre-restore'));
+}
+
+function renderAll() {
+  applyTheme(); renderLatest(); renderContinuousChart(); renderCalendar(); renderHistory(); renderCycles(); renderStats(); renderSettings(); renderBackupStatus(); renderCycleLengthCard(); renderCycleSummary(); renderSafetyCopyButton(); setSyncText();
+}
+
+function exportCsv() {
+  const rows=['Datum;Uhrzeit;Temperatur_C;Zyklustag;Zervixschleim;Blutung;Zyklusstart;Stoerfaktoren;Stoerfaktor_Notiz;Quelle'];
+  const dates=[...new Set([...state.measurements.map(m=>m.date),...Object.keys(state.dayData),...state.cycleStarts])].sort();
+  for (const date of dates) {
+    const measurements=measurementsForDate(date);
+    const mucus=mucusLabel(mucusForDate(date));
+    const bleeding=bleedingLabel(state.dayData[date]?.bleeding);
+    const isManualStart=state.cycleStarts.includes(date)?'ja':'';
+    if (measurements.length) {
+      measurements.forEach(m=>rows.push([date,m.time,Number(m.temperature).toFixed(2).replace('.',','),cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,(m.disturbances||[]).map(x=>DISTURBANCE_LABELS[x]||x).join('|'),m.disturbanceNote||'',m.source||''].map(csvCell).join(';')));
+    } else {
+      rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,'','',''].map(csvCell).join(';'));
+    }
+  }
+  download(`ot30-daten-v4-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+}
+
+function normalizeHeader(v) {
+  return String(v||'').trim().toLowerCase().replaceAll('ä','ae').replaceAll('ö','oe').replaceAll('ü','ue').replaceAll('ß','ss').replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+}
+
+function parseDelimited(text,sep) {
+  const rows=[]; let row=[],cell='',quoted=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(ch==='"') { if(quoted && text[i+1]==='"'){ cell+='"'; i++; } else quoted=!quoted; }
+    else if(ch===sep && !quoted){ row.push(cell); cell=''; }
+    else if((ch==='\n' || ch==='\r') && !quoted){ if(ch==='\r' && text[i+1]==='\n') i++; row.push(cell); if(row.some(x=>x!=='')) rows.push(row); row=[]; cell=''; }
+    else cell+=ch;
+  }
+  row.push(cell); if(row.some(x=>x!=='')) rows.push(row); return rows;
+}
+
+function normalizeImportedDate(value) {
+  const v=String(value||'').trim();
+  if (isDateKey(v)) return v;
+  let m=v.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+  const d=new Date(v); return Number.isNaN(d.getTime())?null:localDateKey(d);
+}
+
+function normalizeImportedTime(value) {
+  const v=String(value||'').trim(); if(!v) return '00:00:00';
+  const m=v.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/); if(!m) return '00:00:00';
+  return `${m[1].padStart(2,'0')}:${m[2]}:${(m[3]||'00').padStart(2,'0')}`;
+}
+
+function parseDisturbancesImport(value) {
+  const v=String(value||'').toLowerCase(); const out=[];
+  for(const [key,label] of Object.entries(DISTURBANCE_LABELS)){
+    if(v.includes(label.toLowerCase()) || v.split(/[|,]/).map(x=>x.trim()).includes(key)) out.push(key);
+  }
+  return [...new Set(out)];
+}
+
+function pickColumn(headers,aliases) {
+  const normalized=headers.map(normalizeHeader);
+  for(const a of aliases){ const idx=normalized.indexOf(normalizeHeader(a)); if(idx>=0) return idx; }
+  return -1;
+}
+
+function parseCsvImport(text,fileName='') {
+  const clean=text.replace(/^\ufeff/,'');
+  const firstLine=clean.split(/\r?\n/,1)[0]||'';
+  const sep=(firstLine.match(/;/g)||[]).length >= (firstLine.match(/,/g)||[]).length ? ';' : ',';
+  const rows=parseDelimited(clean,sep); if(rows.length<2) throw new Error('CSV enthält keine Daten');
+  const headers=rows[0];
+  const dateIdx=pickColumn(headers,['Datum','Date','Messdatum','Start Date','startDate']);
+  const timeIdx=pickColumn(headers,['Uhrzeit','Time','Zeit','Start Time']);
+  const tempIdx=pickColumn(headers,['Temperatur_C','Temperatur','Temperature','Temperature_C','Basaltemperatur','Basal Temperature']);
+  const mucusIdx=pickColumn(headers,['Zervixschleim','Mucus','Cervical Mucus']);
+  const bleedingIdx=pickColumn(headers,['Blutung','Bleeding','Menstrual Flow','Periode']);
+  const cycleIdx=pickColumn(headers,['Zyklusstart','Cycle Start']);
+  const sourceIdx=pickColumn(headers,['Quelle','Source']);
+  const disturbanceIdx=pickColumn(headers,['Stoerfaktoren','Störfaktoren','Disturbances']);
+  const noteIdx=pickColumn(headers,['Stoerfaktor_Notiz','Störfaktor Notiz','Disturbance Note']);
+  if(dateIdx<0) throw new Error('CSV: Datumsspalte nicht erkannt');
+  const sourceDefault=/trackle/i.test(fileName)?'Trackle':'Import';
+  const items=[];
+  for(const cols of rows.slice(1)){
+    const date=normalizeImportedDate(cols[dateIdx]); if(!date) continue;
+    const mucus=mucusIdx>=0?normalizeMucusImport(cols[mucusIdx]):null;
+    const bleeding=bleedingIdx>=0?normalizeBleedingImport(cols[bleedingIdx]):null;
+    if(mucus) items.push({kind:'mucus',date,value:mucus});
+    if(bleeding) items.push({kind:'bleeding',date,value:bleeding});
+    if(cycleIdx>=0 && /^(ja|yes|1|true|x)$/i.test(String(cols[cycleIdx]||'').trim())) items.push({kind:'cycleStart',date});
+    if(tempIdx>=0){
+      const raw=String(cols[tempIdx]||'').trim(); const temp=Number(raw.replace(',','.'));
+      if(raw && Number.isFinite(temp)) items.push({kind:'temperature',date,time:normalizeImportedTime(timeIdx>=0?cols[timeIdx]:''),temperature:temp,source:(sourceIdx>=0?String(cols[sourceIdx]||'').trim():'')||sourceDefault,disturbances:disturbanceIdx>=0?parseDisturbancesImport(cols[disturbanceIdx]):[],disturbanceNote:noteIdx>=0?String(cols[noteIdx]||'').trim():''});
+    }
+  }
+  return dedupeImportItems(items);
+}
+
+function parseAppleHealthDate(value) {
+  let v=String(value||'').trim();
+  v=v.replace(' ','T').replace(/ ([+-]\d{2})(\d{2})$/,'$1:$2');
+  const d=new Date(v); return Number.isNaN(d.getTime())?null:d;
+}
+
+function parseAppleHealthImport(text) {
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  if(doc.querySelector('parsererror')) throw new Error('Apple-Health-XML konnte nicht gelesen werden');
+  const items=[];
+  doc.querySelectorAll('Record').forEach(r=>{
+    const type=r.getAttribute('type')||'', value=r.getAttribute('value')||'';
+    const d=parseAppleHealthDate(r.getAttribute('startDate')||r.getAttribute('creationDate')); if(!d) return;
+    const date=localDateKey(d),time=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+    if(/BodyTemperature/i.test(type)){
+      let temp=Number(String(value).replace(',','.')); const unit=(r.getAttribute('unit')||'').toLowerCase();
+      if(/degf|°f|fahrenheit/.test(unit)) temp=(temp-32)*5/9;
+      if(Number.isFinite(temp)) items.push({kind:'temperature',date,time,temperature:temp,source:'Apple Health',disturbances:[],disturbanceNote:''});
+    } else if(/MenstrualFlow/i.test(type)){
+      const lower=value.toLowerCase(); const b=lower.includes('heavy')?'heavy':lower.includes('medium')?'medium':lower.includes('light')?'light':null;
+      if(b) items.push({kind:'bleeding',date,value:b});
+    } else if(/CervicalMucusQuality/i.test(type)){
+      const lower=value.toLowerCase(); const m=lower.includes('creamy')?'creamy':lower.includes('eggwhite')?'elastic':null;
+      if(m) items.push({kind:'mucus',date,value:m});
+    }
+  });
+  return dedupeImportItems(items);
+}
+
+function importItemSignature(item) {
+  if(item.kind==='temperature') return `${item.kind}|${item.date}|${item.time}|${Number(item.temperature).toFixed(3)}`;
+  return `${item.kind}|${item.date}|${item.value||''}`;
+}
+
+function dedupeImportItems(items) {
+  const seen=new Set(); return items.filter(i=>{ const k=importItemSignature(i); if(seen.has(k)) return false; seen.add(k); return true; });
+}
+
+function describeImportValue(item) {
+  if(item.kind==='temperature') return `${tempLabel(item.temperature)} · ${item.time.slice(0,5)} Uhr`;
+  if(item.kind==='mucus') return mucusLabel(item.value);
+  if(item.kind==='bleeding') return bleedingLabel(item.value);
+  if(item.kind==='cycleStart') return 'Zyklusstart';
+  return '';
+}
+
+function classifyImportItems(items) {
+  const result={newItems:[],duplicates:[],conflicts:[]};
+  items.forEach(item=>{
+    if(item.kind==='temperature'){
+      const sameTime=state.measurements.filter(m=>m.date===item.date && m.time===item.time);
+      if(sameTime.some(m=>Math.abs(Number(m.temperature)-Number(item.temperature))<0.005)) result.duplicates.push(item);
+      else if(sameTime.length) result.conflicts.push({item,existing:describeImportValue(sameTime[0]),imported:describeImportValue(item)});
+      else result.newItems.push(item);
+    } else if(item.kind==='mucus' || item.kind==='bleeding'){
+      const existing=state.dayData[item.date]?.[item.kind];
+      if(existing===item.value) result.duplicates.push(item);
+      else if(existing) result.conflicts.push({item,existing:item.kind==='mucus'?mucusLabel(existing):bleedingLabel(existing),imported:describeImportValue(item)});
+      else result.newItems.push(item);
+    } else if(item.kind==='cycleStart'){
+      if(effectiveCycleStarts().includes(item.date)) result.duplicates.push(item); else result.newItems.push(item);
+    }
+  });
+  return result;
+}
+
+function showImportPreview(items,sourceName) {
+  const classified=classifyImportItems(items); state.pendingImport={...classified,sourceName};
+  el('importPreviewSummary').innerHTML=`
+    <div><strong>${classified.newItems.length}</strong><span>neue Daten</span></div>
+    <div><strong>${classified.duplicates.length}</strong><span>bereits vorhanden</span></div>
+    <div><strong>${classified.conflicts.length}</strong><span>Konflikte</span></div>`;
+  const section=el('importConflictSection'),list=el('importConflictList'); list.innerHTML='';
+  section.classList.toggle('hidden',classified.conflicts.length===0);
+  classified.conflicts.forEach((c,i)=>{
+    const row=document.createElement('div'); row.className='import-conflict';
+    row.innerHTML=`<strong>${formatDate(c.item.date)} · ${c.item.kind==='temperature'?'Temperatur':c.item.kind==='mucus'?'Zervixschleim':c.item.kind==='bleeding'?'Blutung':'Zyklusstart'}</strong><small>Vorhanden: ${c.existing}<br>Import: ${c.imported}</small><select data-conflict-choice="${i}"><option value="existing">Vorhandene Version behalten</option><option value="import">Import-Version verwenden</option></select>`;
+    list.appendChild(row);
+  });
+  el('importPreviewDialog').showModal();
+}
+
+function applyImportItem(item,replaceConflict=false) {
+  if(item.kind==='temperature'){
+    if(replaceConflict) state.measurements=state.measurements.filter(m=>!(m.date===item.date && m.time===item.time));
+    state.measurements.push(normalizeMeasurement(item));
+  } else if(item.kind==='mucus' || item.kind==='bleeding') {
+    const current=state.dayData[item.date]||{};
+    const next={...current,[item.kind]:item.value};
+    setDayData(item.date,{bleeding:next.bleeding||null,mucus:next.mucus||null});
+  } else if(item.kind==='cycleStart' && !state.cycleStarts.includes(item.date)) state.cycleStarts.push(item.date);
+}
+
+function applyPendingImport() {
+  const p=state.pendingImport; if(!p) return;
+  p.newItems.forEach(i=>applyImportItem(i,false));
+  el('importConflictList').querySelectorAll('[data-conflict-choice]').forEach(sel=>{
+    if(sel.value==='import') applyImportItem(p.conflicts[Number(sel.dataset.conflictChoice)].item,true);
+  });
+  state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); state.cycleStarts.sort(); persist(); renderAll();
+  const importedCount=p.newItems.length+[...el('importConflictList').querySelectorAll('[data-conflict-choice]')].filter(x=>x.value==='import').length;
+  state.pendingImport=null; el('importPreviewDialog').close(); toast(`${importedCount} Daten übernommen.`);
+}
+
+function showRestorePreview(payload) {
+  if(!Array.isArray(payload.measurements)) throw new Error('Kein gültiges OT30-Backup');
+  state.pendingRestore=payload;
+  const settings=mergeSettings(payload.settings||{});
+  const disturbed=payload.measurements.map(normalizeMeasurement).filter(measurementIsDisturbed).length;
+  const mucus=Object.values(normalizeDayData(payload.dayData||{})).filter(v=>v.mucus).length;
+  const bleeding=Object.values(normalizeDayData(payload.dayData||{})).filter(v=>v.bleeding).length;
+  el('restorePreviewContent').innerHTML=`
+    <div class="restore-preview-row"><span>Backup erstellt</span><strong>${payload.exportedAt?new Date(payload.exportedAt).toLocaleString('de-DE'):'unbekannt'}</strong></div>
+    <div class="restore-preview-row"><span>Backup-/App-Version</span><strong>${payload.backupVersion||'älter'} / ${payload.appVersion||payload.version||'–'}</strong></div>
+    <div class="restore-preview-row"><span>Temperaturmessungen</span><strong>${payload.measurements.length}</strong></div>
+    <div class="restore-preview-row"><span>davon mit Störfaktor</span><strong>${disturbed}</strong></div>
+    <div class="restore-preview-row"><span>Tage mit Zervixschleim</span><strong>${mucus}</strong></div>
+    <div class="restore-preview-row"><span>Blutungstage</span><strong>${bleeding}</strong></div>
+    <div class="restore-preview-row"><span>Anzeige & Prognose</span><strong>${payload.settings?'enthalten':'Standardwerte'}</strong></div>`;
+  el('restorePreviewDialog').showModal();
+}
+
+function applyPendingRestore() {
+  const payload=state.pendingRestore; if(!payload) return;
+  try { localStorage.setItem('ot30-basal-v4-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
+  state.measurements=payload.measurements.map(normalizeMeasurement).filter(m=>isDateKey(m.date)&&Number.isFinite(m.temperature));
+  state.cycleStarts=Array.isArray(payload.cycleStarts)?payload.cycleStarts.filter(isDateKey):[];
+  state.dayData=normalizeDayData(payload.dayData||{});
+  for(const m of state.measurements) if(m.mucus && !state.dayData[m.date]?.mucus) state.dayData[m.date]={...(state.dayData[m.date]||{}),mucus:m.mucus};
+  state.settings=mergeSettings(payload.settings||{});
+  if(!state.settings.lastBackup && payload.exportedAt) state.settings.lastBackup=payload.exportedAt;
+  state.lastSync=payload.lastSync||null;
+  state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); state.cycleStarts.sort();
+  persist(); state.pendingRestore=null; el('restorePreviewDialog').close(); renderAll(); toast('Backup vollständig wiederhergestellt.');
+}
+
+async function importFile(file) {
+  const text=await file.text(); const lower=file.name.toLowerCase();
+  if(lower.endsWith('.json')) { showRestorePreview(JSON.parse(text)); return; }
+  const items=lower.endsWith('.xml') ? parseAppleHealthImport(text) : parseCsvImport(text,file.name);
+  if(!items.length) throw new Error('Keine unterstützten Daten im Import gefunden');
+  showImportPreview(items,lower.endsWith('.xml')?'Apple Health':(/trackle/i.test(file.name)?'Trackle':'CSV'));
+}
+
+function updateQualitySetting(id,key,formatter) {
+  const value=Number(el(id).value); state.settings.quality[key]=value; el(`${id}Value`).textContent=formatter(value); persist(); updateMeasurementTimeHint();
+}
+
+function wireUi() {
+  document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>navTo(b.dataset.view)));
+  el('connectButton').addEventListener('click',()=>connectOt30(true));
+  el('connectionPill').addEventListener('click',()=>connectOt30(true));
+  el('openTodayButton').addEventListener('click',()=>openDayDialog(localDateKey(new Date())));
+  el('chartMonthJump').addEventListener('change',e=>jumpChartToMonth(e.target.value));
+  el('calendarPrevMonth').addEventListener('click',()=>{ state.calendarMonth=new Date(state.calendarMonth.getFullYear(),state.calendarMonth.getMonth()-1,1); renderCalendar(); });
+  el('calendarNextMonth').addEventListener('click',()=>{ state.calendarMonth=new Date(state.calendarMonth.getFullYear(),state.calendarMonth.getMonth()+1,1); renderCalendar(); });
+  el('addMeasurement').addEventListener('click',()=>openMeasurementDialog());
+
+  el('measurementClose').addEventListener('click',closeMeasurementDialog);
+  el('measurementCancel').addEventListener('click',closeMeasurementDialog);
+  el('dayClose').addEventListener('click',closeDayDialog);
+  el('dayCancel').addEventListener('click',closeDayDialog);
+  el('measurementDialog').addEventListener('cancel',e=>{ e.preventDefault(); closeMeasurementDialog(); });
+  el('dayDialog').addEventListener('cancel',e=>{ e.preventDefault(); closeDayDialog(); });
+
+  el('measurementForm').addEventListener('submit',e=>{ e.preventDefault(); if(saveManualMeasurement()) closeMeasurementDialog(); });
+  el('dayForm').addEventListener('submit',e=>{ e.preventDefault(); if(saveDayDialog()) closeDayDialog(); });
+  el('addDayMeasurement').addEventListener('click',()=>{ const date=el('dayDate').value; saveDayDialog({silent:true}); el('dayDialog').close(); openMeasurementDialog(null,date,true); });
+  el('measurementTime').addEventListener('input',updateMeasurementTimeHint);
+  el('measurementTime').addEventListener('change',updateMeasurementTimeHint);
+
+  el('addCycleStart').addEventListener('click',()=>addCycleStart(el('cycleStartInput').value));
+  el('saveRange').addEventListener('click',()=>{
+    const min=Number(el('yMinInput').value),max=Number(el('yMaxInput').value);
+    if(!Number.isFinite(min)||!Number.isFinite(max)||min>=max) return toast('Bitte einen gültigen Temperaturbereich eingeben.');
+    state.settings.yMin=min; state.settings.yMax=max; persist(); renderAll(); toast('Diagrammbereich gespeichert.');
+  });
+  el('visibleDays').addEventListener('input',()=>updateDisplaySetting('visibleDays','visibleDays',v=>`${v} Tage`));
+  el('pointSize').addEventListener('input',()=>updateDisplaySetting('pointSize','pointSize',v=>`${v} px`));
+  el('pointBorderColor').addEventListener('input',()=>updateColorSetting('pointBorderColor','pointBorder'));
+  el('pointNeutralColor').addEventListener('input',()=>updateColorSetting('pointNeutralColor','pointNeutral'));
+  el('pointCreamyColor').addEventListener('input',()=>updateColorSetting('pointCreamyColor','creamy'));
+  el('pointElasticColor').addEventListener('input',()=>updateColorSetting('pointElasticColor','elastic'));
+  el('customAccent').addEventListener('input',()=>{ state.settings.theme='custom'; state.settings.paletteAdjusted=false; state.settings.customAccent=el('customAccent').value; persist(); applyTheme(); renderAll(); });
+
+  el('timeDeviationMinutes').addEventListener('input',()=>updateQualitySetting('timeDeviationMinutes','timeDeviationMinutes',v=>`${v} min`));
+  el('ignoreDisturbedTemps').addEventListener('change',()=>{ state.settings.quality.ignoreDisturbedTemps=el('ignoreDisturbedTemps').checked; persist(); renderAll(); });
+
+  [
+    ['forecastRecentWeight','recentWeight',v=>`${v} %`],['forecastHistoryDepth','historyDepth',v=>`${v} Zyklen`],['forecastOutlierDamping','outlierDamping',v=>`${v} %`],['forecastCurrentCycle','currentCycle',v=>`${v} %`],['forecastTemperatureInfluence','temperatureInfluence',v=>`${v} %`],['forecastTemperatureSensitivity','temperatureSensitivity',v=>`${v} %`],['forecastMucusInfluence','mucusInfluence',v=>`${v} %`],['forecastWindowDays','windowDays',v=>`${v} Tage`],
+  ].forEach(([id,key,fmt])=>el(id).addEventListener('input',()=>updateForecastSetting(id,key,fmt)));
+  el('forecastRequireHistory').addEventListener('change',()=>{ state.settings.forecast.requireHistory=el('forecastRequireHistory').checked; persist(); renderCalendar(); });
+  el('resetForecast').addEventListener('click',resetForecastSettings);
+
+  el('exportBackup').addEventListener('click',exportBackup);
+  el('backupNowHome').addEventListener('click',exportBackup);
+  el('exportCsv').addEventListener('click',exportCsv);
+  el('importFile').addEventListener('change',async e=>{ try { if(e.target.files[0]) await importFile(e.target.files[0]); } catch(err){ console.error(err); toast(`Import fehlgeschlagen: ${err.message||'unbekannter Fehler'}`); } e.target.value=''; });
+  el('restoreSafetyCopy').addEventListener('click',()=>{
+    try { const raw=localStorage.getItem('ot30-basal-v4-pre-restore'); if(raw) showRestorePreview(JSON.parse(raw)); } catch(e) { toast('Lokale Sicherheitskopie konnte nicht gelesen werden.'); }
+  });
+
+  const cycleCard=el('cycleLengthCard');
+  cycleCard.addEventListener('click',openCycleLengthDialog);
+  cycleCard.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openCycleLengthDialog(); } });
+  el('cycleLengthClose').addEventListener('click',()=>el('cycleLengthDialog').close());
+  el('cycleLengthDialog').addEventListener('cancel',e=>{e.preventDefault();el('cycleLengthDialog').close();});
+
+  const closeImport=()=>{state.pendingImport=null;el('importPreviewDialog').close();};
+  el('importPreviewClose').addEventListener('click',closeImport); el('importPreviewCancel').addEventListener('click',closeImport);
+  el('importPreviewDialog').addEventListener('cancel',e=>{e.preventDefault();closeImport();});
+  el('keepAllExisting').addEventListener('click',()=>el('importConflictList').querySelectorAll('[data-conflict-choice]').forEach(x=>x.value='existing'));
+  el('useAllImported').addEventListener('click',()=>el('importConflictList').querySelectorAll('[data-conflict-choice]').forEach(x=>x.value='import'));
+  el('applyImport').addEventListener('click',applyPendingImport);
+
+  const closeRestore=()=>{state.pendingRestore=null;el('restorePreviewDialog').close();};
+  el('restorePreviewClose').addEventListener('click',closeRestore); el('restorePreviewCancel').addEventListener('click',closeRestore);
+  el('restorePreviewDialog').addEventListener('cancel',e=>{e.preventDefault();closeRestore();});
+  el('applyRestore').addEventListener('click',applyPendingRestore);
+
+  el('forgetDevice').addEventListener('click',()=>{ state.device=null; if(state.reconnectTimer) clearTimeout(state.reconnectTimer); toast('Lokale Geräteauswahl gelöscht. Browser-Berechtigungen können weiterhin bestehen.'); });
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ renderBackupStatus(); if(state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{}); } });
+  window.addEventListener('resize',()=>{ clearTimeout(state._resizeTimer); state._resizeTimer=setTimeout(()=>{ renderContinuousChart(); drawSettingsPreview(); if(el('cycleLengthDialog').open) renderCycleTrendChart(); },120); });
 }
 
 async function init() {
