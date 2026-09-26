@@ -1,7 +1,7 @@
 const OT30_SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
-const STORAGE_KEY = 'ot30-basal-v5';
-const LEGACY_KEYS = ['ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
+const STORAGE_KEY = 'ot30-basal-v6';
+const LEGACY_KEYS = ['ot30-basal-v5', 'ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
 
 const DEFAULT_SETTINGS = {
@@ -49,6 +49,7 @@ const THEME_PRESETS = {
 const state = {
   measurements: [],
   cycleStarts: [],
+  cycleStartAuthorityRanges: [],
   dayData: {},
   settings: structuredCloneSafe(DEFAULT_SETTINGS),
   calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -92,9 +93,11 @@ function loadState() {
       ? saved.measurements.map(normalizeMeasurement).filter(m => isDateKey(m.date) && Number.isFinite(m.temperature))
       : [];
     state.cycleStarts = Array.isArray(saved.cycleStarts) ? saved.cycleStarts.filter(isDateKey) : [];
+    state.cycleStartAuthorityRanges = normalizeCycleStartAuthorityRanges(saved.cycleStartAuthorityRanges || []);
     state.dayData = normalizeDayData(saved.dayData || {});
     state.settings = mergeSettings(saved.settings || {});
     state.lastSync = saved.lastSync || null;
+    if (!state.cycleStartAuthorityRanges.length) inferLegacyImportAuthority(saved);
 
     // V2-Migration: Zervixschleim war an der Temperaturmessung gespeichert.
     for (const m of state.measurements) {
@@ -124,9 +127,10 @@ function normalizeDayData(dayData) {
 
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 5,
+    version: 6,
     measurements: state.measurements,
     cycleStarts: state.cycleStarts,
+    cycleStartAuthorityRanges: state.cycleStartAuthorityRanges,
     dayData: state.dayData,
     settings: state.settings,
     lastSync: state.lastSync,
@@ -160,6 +164,51 @@ function diffDays(a, b) {
   return Math.round((Date.UTC(db.getFullYear(), db.getMonth(), db.getDate()) - Date.UTC(da.getFullYear(), da.getMonth(), da.getDate())) / DAY_MS);
 }
 
+function normalizeCycleStartAuthorityRanges(ranges) {
+  const clean=(Array.isArray(ranges)?ranges:[])
+    .map(r=>({start:r?.start,end:r?.end,source:String(r?.source||'Import').slice(0,60)}))
+    .filter(r=>isDateKey(r.start)&&isDateKey(r.end)&&r.start<=r.end)
+    .sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end));
+  const merged=[];
+  for (const r of clean) {
+    const last=merged.at(-1);
+    if (last && r.start<=addDays(last.end,1)) {
+      if (r.end>last.end) last.end=r.end;
+      if (!last.source.includes(r.source)) last.source=`${last.source} / ${r.source}`.slice(0,60);
+    } else merged.push({...r});
+  }
+  return merged;
+}
+
+function isInCycleStartAuthorityRange(dateStr) {
+  return state.cycleStartAuthorityRanges.some(r=>dateStr>=r.start && dateStr<=r.end);
+}
+
+function addCycleStartAuthorityRange(start,end,source='Import') {
+  if (!isDateKey(start)||!isDateKey(end)||start>end) return;
+  state.cycleStartAuthorityRanges=normalizeCycleStartAuthorityRanges([
+    ...state.cycleStartAuthorityRanges,
+    {start,end,source}
+  ]);
+}
+
+function inferLegacyImportAuthority(saved={}) {
+  // V5 did not persist which imported date ranges had explicit cycle starts.
+  // Migrate conservatively only when a sizeable set of non-manual/non-OT30 measurements
+  // and at least three explicit starts overlap.
+  if (Array.isArray(saved.cycleStartAuthorityRanges) && saved.cycleStartAuthorityRanges.length) return;
+  const imported=state.measurements.filter(m=>!['manual','OT30'].includes(String(m.source||'')));
+  if (imported.length<10) return;
+  const dates=imported.map(m=>m.date).filter(isDateKey).sort();
+  if (!dates.length) return;
+  const importedStart=dates[0], importedEnd=dates.at(-1);
+  const explicit=state.cycleStarts.filter(d=>d>=importedStart&&d<=importedEnd).sort();
+  if (explicit.length<3) return;
+  const preceding=state.cycleStarts.filter(d=>d<=importedStart).sort().at(-1);
+  const rangeStart=preceding||explicit[0];
+  state.cycleStartAuthorityRanges=normalizeCycleStartAuthorityRanges([{start:rangeStart,end:dateMax(importedEnd,explicit.at(-1)),source:'V5-Import'}]);
+}
+
 function dateMax(...values) { return values.filter(Boolean).sort().at(-1) || null; }
 function measurementDate(m) { return parseLocalDate(m.date, m.time); }
 function clamp(v,min,max) { return Math.max(min,Math.min(max,v)); }
@@ -189,7 +238,9 @@ function bleedingCycleStarts() {
 }
 
 function effectiveCycleStarts() {
-  return [...new Set([...state.cycleStarts.filter(isDateKey), ...bleedingCycleStarts()])].sort();
+  const explicit=state.cycleStarts.filter(isDateKey);
+  const derived=bleedingCycleStarts().filter(d=>!isInCycleStartAuthorityRange(d));
+  return [...new Set([...explicit,...derived])].sort();
 }
 
 function cycleDayFor(dateStr) {
@@ -477,7 +528,12 @@ function renderContinuousChart() {
   if (dataInRange.length) {
     const points=dataInRange.map(m=>({m,x:xForDate(m.date,m.time),y:yFor(m.temperature)}));
     const path=svgEl('path',{fill:'none',stroke:colors.curve,'stroke-width':'4','stroke-linecap':'round','stroke-linejoin':'round'});
-    path.setAttribute('d',points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' ')); svg.appendChild(path);
+    const pathData=points.map((p,i)=>{
+      const previous=i>0?points[i-1]:null;
+      const consecutive=previous && diffDays(previous.m.date,p.m.date)===1;
+      return `${consecutive?'L':'M'} ${p.x} ${p.y}`;
+    }).join(' ');
+    path.setAttribute('d',pathData); svg.appendChild(path);
 
     points.forEach(p=>{
       const mucus=mucusForDate(p.m.date);
@@ -970,8 +1026,8 @@ function download(filename, content, type) {
 
 function exportBackup() {
   state.settings.lastBackup=new Date().toISOString(); persist(); renderAppInfo();
-  const payload={version:5,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
-  download(`ot30-backup-v5-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
+  const payload={version:6,exportedAt:new Date().toISOString(),measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  download(`ot30-backup-v6-${localDateKey(new Date())}.json`,JSON.stringify(payload,null,2),'application/json');
 }
 
 function csvCell(v) { return String(v??'').replaceAll(';',',').replaceAll('\n',' '); }
@@ -990,7 +1046,7 @@ function exportCsv() {
       rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v5-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v6-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeMucusImport(value) {
@@ -1150,7 +1206,7 @@ function wireUi() {
 }
 
 
-/* --------------------------- V4/V5 additions --------------------------- */
+/* --------------------------- V4-V6 additions --------------------------- */
 
 const DISTURBANCE_LABELS = {
   alcohol: 'Alkohol',
@@ -1197,9 +1253,10 @@ function normalizeMeasurement(m) {
 
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 5,
+    version: 6,
     measurements: state.measurements,
     cycleStarts: state.cycleStarts,
+    cycleStartAuthorityRanges: state.cycleStartAuthorityRanges,
     dayData: state.dayData,
     settings: state.settings,
     lastSync: state.lastSync,
@@ -1550,7 +1607,7 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:5,appVersion:'5.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:6,appVersion:'6.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
@@ -1558,7 +1615,7 @@ async function exportBackup() {
   const payload=fullStatePayload(exportedAt);
   payload.settings={...structuredCloneSafe(state.settings),lastBackup:exportedAt};
   const content=JSON.stringify(payload,null,2);
-  const filename=`ot30-backup-v5-${localDateKey(new Date())}.json`;
+  const filename=`ot30-backup-v6-${localDateKey(new Date())}.json`;
   const blob=new Blob([content],{type:'application/json'});
   let completed=false;
   try {
@@ -1614,7 +1671,7 @@ function renderSettings() {
 
 function renderSafetyCopyButton() {
   const b=el('restoreSafetyCopy'); if(!b) return;
-  b.classList.toggle('hidden',!localStorage.getItem('ot30-basal-v5-pre-restore'));
+  b.classList.toggle('hidden',!localStorage.getItem('ot30-basal-v6-pre-restore'));
 }
 
 function renderAll() {
@@ -1635,7 +1692,7 @@ function exportCsv() {
       rows.push([date,'','',cycleDayFor(date)||'',mucusForDate(date)?mucus:'',state.dayData[date]?.bleeding?bleeding:'',isManualStart,'','',''].map(csvCell).join(';'));
     }
   }
-  download(`ot30-daten-v5-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
+  download(`ot30-daten-v6-${localDateKey(new Date())}.csv`,'\ufeff'+rows.join('\n'),'text/csv;charset=utf-8');
 }
 
 function normalizeHeader(v) {
@@ -1699,9 +1756,10 @@ function parseCsvImport(text,fileName='') {
   const noteIdx=pickColumn(headers,['Stoerfaktor_Notiz','Störfaktor Notiz','Disturbance Note']);
   if(dateIdx<0) throw new Error('CSV: Datumsspalte nicht erkannt');
   const sourceDefault=/trackle/i.test(fileName)?'Trackle':'Import';
-  const items=[];
+  const items=[]; const rowDates=[];
   for(const cols of rows.slice(1)){
     const date=normalizeImportedDate(cols[dateIdx]); if(!date) continue;
+    rowDates.push(date);
     const mucus=mucusIdx>=0?normalizeMucusImport(cols[mucusIdx]):null;
     const bleeding=bleedingIdx>=0?normalizeBleedingImport(cols[bleedingIdx]):null;
     if(mucus) items.push({kind:'mucus',date,value:mucus});
@@ -1712,7 +1770,9 @@ function parseCsvImport(text,fileName='') {
       if(raw && Number.isFinite(temp)) items.push({kind:'temperature',date,time:normalizeImportedTime(timeIdx>=0?cols[timeIdx]:''),temperature:temp,source:(sourceIdx>=0?String(cols[sourceIdx]||'').trim():'')||sourceDefault,disturbances:disturbanceIdx>=0?parseDisturbancesImport(cols[disturbanceIdx]):[],disturbanceNote:noteIdx>=0?String(cols[noteIdx]||'').trim():''});
     }
   }
-  return dedupeImportItems(items);
+  const deduped=dedupeImportItems(items);
+  if(rowDates.length){ rowDates.sort(); deduped.importRange={start:rowDates[0],end:rowDates.at(-1)}; }
+  return deduped;
 }
 
 function parseAppleHealthDate(value) {
@@ -1775,18 +1835,51 @@ function classifyImportItems(items) {
       else if(existing) result.conflicts.push({item,existing:item.kind==='mucus'?mucusLabel(existing):bleedingLabel(existing),imported:describeImportValue(item)});
       else result.newItems.push(item);
     } else if(item.kind==='cycleStart'){
-      if(effectiveCycleStarts().includes(item.date)) result.duplicates.push(item); else result.newItems.push(item);
+      if(state.cycleStarts.includes(item.date)) result.duplicates.push(item); else result.newItems.push(item);
     }
   });
   return result;
 }
 
+function importDateRange(items) {
+  if(items?.importRange?.start && items?.importRange?.end) return items.importRange;
+  const dates=items.map(i=>i.date).filter(isDateKey).sort();
+  return dates.length?{start:dates[0],end:dates.at(-1)}:null;
+}
+
+function analyzeImportCycles(items) {
+  const explicit=[...new Set(items.filter(i=>i.kind==='cycleStart').map(i=>i.date).filter(isDateKey))].sort();
+  let starts=explicit;
+  if(!starts.length){
+    const bleeding=new Set(items.filter(i=>i.kind==='bleeding').map(i=>i.date).filter(isDateKey));
+    starts=[...bleeding].filter(d=>!bleeding.has(addDays(d,-1))).sort();
+  }
+  const lengths=[];
+  for(let i=0;i<starts.length-1;i++){
+    const length=diffDays(starts[i],starts[i+1]);
+    if(length>0) lengths.push({start:starts[i],next:starts[i+1],length});
+  }
+  return {starts,explicitCount:explicit.length,short:lengths.filter(x=>x.length<10)};
+}
+
 function showImportPreview(items,sourceName) {
-  const classified=classifyImportItems(items); state.pendingImport={...classified,sourceName};
+  const classified=classifyImportItems(items);
+  const cycleInfo=analyzeImportCycles(items);
+  const range=importDateRange(items);
+  state.pendingImport={...classified,sourceName,allItems:items,cycleInfo,importRange:range};
   el('importPreviewSummary').innerHTML=`
     <div><strong>${classified.newItems.length}</strong><span>neue Daten</span></div>
     <div><strong>${classified.duplicates.length}</strong><span>bereits vorhanden</span></div>
-    <div><strong>${classified.conflicts.length}</strong><span>Konflikte</span></div>`;
+    <div><strong>${classified.conflicts.length}</strong><span>Konflikte</span></div>
+    <div><strong>${cycleInfo.starts.length}</strong><span>Zyklusstarts</span></div>`;
+  const warning=el('importCycleWarnings');
+  if(cycleInfo.short.length){
+    const examples=cycleInfo.short.slice(0,4).map(x=>`${formatDate(x.start)} → ${x.length} Tage`).join('<br>');
+    warning.innerHTML=`<strong>Struktur prüfen:</strong> ${cycleInfo.short.length} Zyklusabstand${cycleInfo.short.length===1?'':'e'} unter 10 Tagen erkannt.${examples?`<br><small>${examples}${cycleInfo.short.length>4?'<br>…':''}</small>`:''}`;
+    warning.classList.remove('hidden');
+  } else {
+    warning.classList.add('hidden'); warning.innerHTML='';
+  }
   const section=el('importConflictSection'),list=el('importConflictList'); list.innerHTML='';
   section.classList.toggle('hidden',classified.conflicts.length===0);
   classified.conflicts.forEach((c,i)=>{
@@ -1814,6 +1907,7 @@ function applyPendingImport() {
   el('importConflictList').querySelectorAll('[data-conflict-choice]').forEach(sel=>{
     if(sel.value==='import') applyImportItem(p.conflicts[Number(sel.dataset.conflictChoice)].item,true);
   });
+  if(p.cycleInfo?.explicitCount>0 && p.importRange) addCycleStartAuthorityRange(p.importRange.start,p.importRange.end,p.sourceName||'Import');
   state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); state.cycleStarts.sort(); persist(); renderAll();
   const importedCount=p.newItems.length+[...el('importConflictList').querySelectorAll('[data-conflict-choice]')].filter(x=>x.value==='import').length;
   state.pendingImport=null; el('importPreviewDialog').close(); toast(`${importedCount} Daten übernommen.`);
@@ -1839,14 +1933,16 @@ function showRestorePreview(payload) {
 
 function applyPendingRestore() {
   const payload=state.pendingRestore; if(!payload) return;
-  try { localStorage.setItem('ot30-basal-v5-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
+  try { localStorage.setItem('ot30-basal-v6-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
   state.measurements=payload.measurements.map(normalizeMeasurement).filter(m=>isDateKey(m.date)&&Number.isFinite(m.temperature));
   state.cycleStarts=Array.isArray(payload.cycleStarts)?payload.cycleStarts.filter(isDateKey):[];
+  state.cycleStartAuthorityRanges=normalizeCycleStartAuthorityRanges(payload.cycleStartAuthorityRanges||[]);
   state.dayData=normalizeDayData(payload.dayData||{});
   for(const m of state.measurements) if(m.mucus && !state.dayData[m.date]?.mucus) state.dayData[m.date]={...(state.dayData[m.date]||{}),mucus:m.mucus};
   state.settings=mergeSettings(payload.settings||{});
   if(!state.settings.lastBackup && payload.exportedAt) state.settings.lastBackup=payload.exportedAt;
   state.lastSync=payload.lastSync||null;
+  if(!state.cycleStartAuthorityRanges.length) inferLegacyImportAuthority(payload);
   state.measurements.sort((a,b)=>measurementDate(a)-measurementDate(b)); state.cycleStarts.sort();
   persist(); state.pendingRestore=null; el('restorePreviewDialog').close(); renderAll(); toast('Backup vollständig wiederhergestellt.');
 }
@@ -1914,7 +2010,7 @@ function wireUi() {
   el('exportCsv').addEventListener('click',exportCsv);
   el('importFile').addEventListener('change',async e=>{ try { if(e.target.files[0]) await importFile(e.target.files[0]); } catch(err){ console.error(err); toast(`Import fehlgeschlagen: ${err.message||'unbekannter Fehler'}`); } e.target.value=''; });
   el('restoreSafetyCopy').addEventListener('click',()=>{
-    try { const raw=localStorage.getItem('ot30-basal-v5-pre-restore'); if(raw) showRestorePreview(JSON.parse(raw)); } catch(e) { toast('Lokale Sicherheitskopie konnte nicht gelesen werden.'); }
+    try { const raw=localStorage.getItem('ot30-basal-v6-pre-restore'); if(raw) showRestorePreview(JSON.parse(raw)); } catch(e) { toast('Lokale Sicherheitskopie konnte nicht gelesen werden.'); }
   });
 
   const cycleCard=el('cycleLengthCard');
