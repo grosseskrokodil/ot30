@@ -10,7 +10,7 @@
 <title>Basaltemperatur</title>
 <link href="manifest.webmanifest" rel="manifest"/>
 <link href="icon.svg" rel="icon" type="image/svg+xml"/>
-<link href="styles.css" rel="stylesheet"/>
+<link href="styles.css?v=6.1" rel="stylesheet"/>
 </head>
 <body>
 <div class="app-shell">
@@ -41,6 +41,19 @@
 <button class="primary-button" id="connectButton" type="button">OT30 verbinden</button>
 <button class="secondary-button" id="openTodayButton" type="button">Heutigen Tag bearbeiten</button>
 </div>
+<details class="sync-diagnostics" id="syncDiagnostics" open>
+<summary>Bluetooth-Diagnose</summary>
+<p id="syncDiagnosticStatus" aria-live="polite">Noch kein Datenpaket seit dem Öffnen empfangen.</p>
+<div class="sync-counts">
+<div><strong id="syncReceived">0</strong><small>Empfangen</small></div>
+<div><strong id="syncAdded">0</strong><small>Neu gespeichert</small></div>
+<div><strong id="syncDuplicates">0</strong><small>Bereits vorhanden</small></div>
+<div><strong id="syncErrors">0</strong><small>Fehlerhafte Pakete</small></div>
+</div>
+<div class="sync-newest"><small>Neuester empfangener Messwert</small><strong id="syncNewest">–</strong></div>
+<small class="sync-packet-info" id="syncPacketInfo"></small>
+<button class="secondary-button hidden" id="syncRetrySave" type="button">Speichern erneut versuchen</button>
+</details>
 </div>
 <div aria-live="polite" class="card backup-status-card" id="backupStatusCard">
 <div class="backup-status-main">
@@ -295,7 +308,7 @@
 <div class="card">
 <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
 <div class="app-info-grid">
-<span>Version</span><strong>6.0</strong>
+<span>Version</span><strong>6.1</strong>
 <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
 <span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
 <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
@@ -452,6 +465,6 @@
 </div>
 </div>
 </dialog>
-<script src="app.js"></script>
+<script src="app.js?v=6.1"></script>
 </body>
 </html>

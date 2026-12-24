@@ -1,5 +1,5 @@
-const CACHE='ot30-basal-v6-20260926-1';
-const ASSETS=['./','./index.html','./styles.css','./app.js','./manifest.webmanifest','./icon.svg'];
+const CACHE='ot30-basal-v6-1-20261224-1';
+const ASSETS=['./','./index.html','./styles.css?v=6.1','./app.js?v=6.1','./manifest.webmanifest','./icon.svg'];
 
 self.addEventListener('install',event=>{
   self.skipWaiting();

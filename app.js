@@ -3,6 +3,7 @@ const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
 const STORAGE_KEY = 'ot30-basal-v6';
 const LEGACY_KEYS = ['ot30-basal-v5', 'ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
+const SYNC_IDLE_MS = 1200;
 
 const DEFAULT_SETTINGS = {
   yMin: 35.5,
@@ -56,7 +57,14 @@ const state = {
   device: null,
   characteristic: null,
   lastSync: null,
-  syncStats: { received: 0, added: 0, duplicate: 0 },
+  syncStats: newSyncStats(),
+  syncQueue: [],
+  syncTimer: null,
+  syncNewConnection: true,
+  syncStorageError: false,
+  syncRenderPending: false,
+  syncReceiving: false,
+  attachPromise: null,
   reconnectTimer: null,
   chartStartDate: null,
   chartDaySpacing: 28,
@@ -310,18 +318,108 @@ function decodeOt30Packet(dataView) {
   return { flags, temperature, date, time, type, raw: Array.from(bytes).map(b => b.toString(16).padStart(2,'0').toUpperCase()).join('-') };
 }
 
-function onMeasurement(event) {
-  state.syncStats.received++;
-  try {
-    const decoded = decodeOt30Packet(event.target.value);
-    const added = upsertMeasurement({ date: decoded.date, time: decoded.time, temperature: decoded.temperature, source: 'OT30' });
-    if (added) state.syncStats.added++; else state.syncStats.duplicate++;
-    state.lastSync = new Date().toISOString();
-    persist(); renderAll(); setSyncText();
-  } catch (e) {
-    console.error('OT30 Paket konnte nicht dekodiert werden', e);
-    toast('Ein OT30-Paket konnte nicht gelesen werden.');
+function newSyncStats() {
+  return { received: 0, added: 0, duplicate: 0, errors: 0, latest: null, lastError: '', lastPacketLength: null };
+}
+
+// Check the observed OT30 temperature/timestamp format before accepting a measurement.
+function validateOt30Measurement(m) {
+  const [y, month, day] = m.date.split('-').map(Number);
+  const [h, min, sec] = m.time.split(':').map(Number);
+  const d = new Date(Date.UTC(y, month - 1, day));
+  if (!isDateKey(m.date) || y < 1900 || d.getUTCFullYear() !== y ||
+      d.getUTCMonth() + 1 !== month || d.getUTCDate() !== day ||
+      h > 23 || min > 59 || sec > 59 || !Number.isFinite(m.temperature)) {
+    throw new Error('Ungültiger Messwert oder Zeitstempel');
   }
+}
+
+// Decode immediately: some BLE bridges reuse the characteristic's DataView.
+// No database write, sorting or full UI render happens in the event handler.
+function onMeasurement(event) {
+  if (state.syncNewConnection && !state.syncQueue.length) {
+    state.syncStats = newSyncStats();
+    state.syncNewConnection = false;
+  }
+  const stats = state.syncStats;
+  stats.received++;
+  try {
+    const value = event.target.value;
+    stats.lastPacketLength = value?.byteLength ?? null;
+    const decoded = decodeOt30Packet(value);
+    validateOt30Measurement(decoded);
+    state.syncQueue.push(decoded);
+    if (!stats.latest || decoded.date + 'T' + decoded.time > stats.latest.date + 'T' + stats.latest.time) {
+      stats.latest = decoded;
+    }
+  } catch (e) {
+    stats.errors++;
+    stats.lastError = String(e.message || e);
+    console.warn('OT30 Paket konnte nicht dekodiert werden', e);
+  }
+  if (!state.syncReceiving) {
+    state.syncReceiving = true;
+    setSyncText();
+  }
+  clearTimeout(state.syncTimer);
+  state.syncTimer = setTimeout(flushSyncQueue, SYNC_IDLE_MS);
+}
+
+// One write and at most one full render per burst. Existing entries are never
+// overwritten by BLE (including manually assigned disturbance flags).
+function flushSyncQueue(render = true) {
+  clearTimeout(state.syncTimer);
+  state.syncTimer = null;
+  state.syncReceiving = false;
+  if (!state.syncQueue.length) {
+    if (render) setSyncText();
+    return true;
+  }
+  const stats = state.syncStats;
+  const previous = state.measurements;
+  const previousLastSync = state.lastSync;
+  const known = new Set(previous.map(makeId));
+  const additions = [];
+  let duplicates = 0;
+  for (const decoded of state.syncQueue) {
+    const m = normalizeMeasurement({date:decoded.date,time:decoded.time,temperature:decoded.temperature,source:'OT30'});
+    const key = makeId(m);
+    if (known.has(key)) { duplicates++; continue; }
+    known.add(key);
+    additions.push(m);
+  }
+  if (additions.length) state.measurements = previous.concat(additions).sort((a,b)=>measurementDate(a)-measurementDate(b));
+  state.lastSync = new Date().toISOString();
+  try {
+    persist();
+  } catch (e) {
+    // localStorage writes are atomic; do not report data as saved if the write failed.
+    state.measurements = previous;
+    state.lastSync = previousLastSync;
+    state.syncStorageError = true;
+    console.error('OT30 Messwerte konnten nicht gespeichert werden', e);
+    if (render) setSyncText();
+    return false;
+  }
+  state.syncQueue = [];
+  state.syncStorageError = false;
+  stats.added += additions.length;
+  stats.duplicate += duplicates;
+  state.syncRenderPending = true;
+  if (render) renderAfterSync();
+  return true;
+}
+
+function renderAfterSync() {
+  if (state.syncRenderPending) {
+    try {
+      renderAll();
+      state.syncRenderPending = false;
+    } catch (e) {
+      console.error('OT30 gespeichert, Anzeige konnte nicht aktualisiert werden', e);
+    }
+  }
+  setSyncText();
 }
 
 function setConnection(status, text) {
@@ -333,17 +431,42 @@ function setConnection(status, text) {
 
 async function attachDevice(device) {
   if (!device) return;
+  if (state.attachPromise) return state.attachPromise;
+  if (state.device === device && device.gatt.connected && state.characteristic) return;
+  const task = attachDeviceOnce(device);
+  state.attachPromise = task;
+  try { return await task; }
+  finally { if (state.attachPromise === task) state.attachPromise = null; }
+}
+
+async function attachDeviceOnce(device) {
+  // Save any packets from the previous connection before changing listeners.
+  flushSyncQueue();
+  if (state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
+  state.characteristic = null;
+  if (state.device && state.device !== device) state.device.removeEventListener?.('gattserverdisconnected', onDisconnected);
   state.device = device;
+  device.removeEventListener?.('gattserverdisconnected', onDisconnected);
   device.addEventListener('gattserverdisconnected', onDisconnected);
   setConnection('connecting','Verbinde…');
-  const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
-  const service = await server.getPrimaryService(OT30_SERVICE);
-  const characteristic = await service.getCharacteristic(OT30_MEASUREMENT);
-  characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-  characteristic.addEventListener('characteristicvaluechanged', onMeasurement);
-  await characteristic.startNotifications();
-  state.characteristic = characteristic;
-  state.syncStats = { received: 0, added: 0, duplicate: 0 };
+  let characteristic;
+  try {
+    const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+    const service = await server.getPrimaryService(OT30_SERVICE);
+    characteristic = await service.getCharacteristic(OT30_MEASUREMENT);
+    characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
+    // Set reception state BEFORE subscribing: notifications can arrive immediately.
+    state.syncNewConnection = true;
+    state.characteristic = characteristic;
+    characteristic.addEventListener('characteristicvaluechanged', onMeasurement);
+    await characteristic.startNotifications();
+    if (!device.gatt.connected || state.characteristic !== characteristic) throw new Error('Verbindung während der Anmeldung getrennt');
+  } catch (e) {
+    if (characteristic) characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
+    state.characteristic = null;
+    flushSyncQueue();
+    throw e;
+  }
   setConnection('online','OT30 verbunden');
   el('syncMessage').textContent = 'Verbunden. Drücke am OT30 die Taste für Speicher/Upload – eintreffende Messwerte werden automatisch übernommen.';
   el('connectButton').textContent = 'OT30 verbunden';
@@ -375,8 +498,11 @@ async function connectOt30(manual=true) {
   }
 }
 
-function onDisconnected() {
+function onDisconnected(event) {
+  if (event?.target && event.target !== state.device) return;
+  if (state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
   state.characteristic = null;
+  flushSyncQueue();
   setConnection('offline','Verbindung getrennt');
   el('connectButton').textContent = 'OT30 verbinden';
   el('syncMessage').textContent = 'OT30 getrennt. Die App versucht die Verbindung automatisch wiederherzustellen.';
@@ -387,9 +513,30 @@ function onDisconnected() {
 }
 
 function setSyncText() {
-  if (state.syncStats.received > 0) el('syncSummary').textContent = `${state.syncStats.received} empfangen · ${state.syncStats.added} neu · ${state.syncStats.duplicate} bereits vorhanden`;
+  const stats = state.syncStats;
+  if (state.syncReceiving) el('syncSummary').textContent = 'Empfang läuft…';
+  else if (stats.received > 0) el('syncSummary').textContent = `${stats.received} empfangen · ${stats.added} neu · ${stats.duplicate} bereits vorhanden`;
   else if (state.lastSync) el('syncSummary').textContent = `Letzte Synchronisation ${new Date(state.lastSync).toLocaleString('de-DE')}`;
   else el('syncSummary').textContent = 'Noch keine Synchronisation';
+  // Optional elements also allow a mixed cached HTML/JS version to start safely.
+  if (!el('syncDiagnostics')) return;
+  el('syncReceived').textContent = stats.received;
+  el('syncAdded').textContent = stats.added;
+  el('syncDuplicates').textContent = stats.duplicate;
+  el('syncErrors').textContent = stats.errors;
+  el('syncNewest').textContent = stats.latest ? `${formatDate(stats.latest.date)} · ${stats.latest.time} · ${tempLabel(stats.latest.temperature)}` : '–';
+  el('syncPacketInfo').textContent = stats.lastPacketLength === null ? '' : `Letztes Paket: ${stats.lastPacketLength} Byte${stats.lastError ? ' · Letzter Paketfehler: ' + stats.lastError : ''}`;
+  el('syncRetrySave').classList.toggle('hidden', !state.syncStorageError);
+  const status = el('syncDiagnosticStatus');
+  status.classList.toggle('sync-error', state.syncStorageError || stats.errors > 0);
+  if (state.syncStorageError) status.textContent = `Speichern fehlgeschlagen: ${state.syncQueue.length} gültige Pakete warten. Bitte nicht neu laden, sondern Speichern erneut versuchen.`;
+  else if (state.syncReceiving) status.textContent = 'Daten werden empfangen und gesammelt…';
+  else if (state.syncRenderPending) status.textContent = 'Messwerte gespeichert. Anzeige wird aktualisiert.';
+  else if (state.syncNewConnection && state.characteristic) status.textContent = stats.received ? 'Warte auf Daten der neuen Verbindung. Zahlen zeigen den letzten Empfang.' : 'Verbunden – noch kein Datenpaket empfangen. Drücke am OT30 auf Upload.';
+  else if (!stats.received) status.textContent = 'Noch kein Datenpaket seit dem Öffnen empfangen.';
+  else if (stats.errors) status.textContent = 'Empfang beendet · Paketfehler erkannt.';
+  else if (stats.added) status.textContent = 'Neue Messwerte gespeichert.';
+  else status.textContent = 'Empfang beendet · alle gültigen Werte bereits vorhanden.';
 }
 
 function renderLatest() {
@@ -1033,6 +1180,7 @@ function exportBackup() {
 function csvCell(v) { return String(v??'').replaceAll(';',',').replaceAll('\n',' '); }
 
 function exportCsv() {
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const rows=['Datum;Uhrzeit;Temperatur_C;Zyklustag;Zervixschleim;Blutung;Zyklusstart;Quelle'];
   const dates=[...new Set([...state.measurements.map(m=>m.date),...Object.keys(state.dayData),...state.cycleStarts])].sort();
   for (const date of dates) {
@@ -1607,10 +1755,11 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:6,appVersion:'6.0',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:6,appVersion:'6.1',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const exportedAt=new Date().toISOString();
   const payload=fullStatePayload(exportedAt);
   payload.settings={...structuredCloneSafe(state.settings),lastBackup:exportedAt};
@@ -1679,6 +1828,7 @@ function renderAll() {
 }
 
 function exportCsv() {
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const rows=['Datum;Uhrzeit;Temperatur_C;Zyklustag;Zervixschleim;Blutung;Zyklusstart;Stoerfaktoren;Stoerfaktor_Notiz;Quelle'];
   const dates=[...new Set([...state.measurements.map(m=>m.date),...Object.keys(state.dayData),...state.cycleStarts])].sort();
   for (const date of dates) {
@@ -1902,6 +2052,7 @@ function applyImportItem(item,replaceConflict=false) {
 }
 
 function applyPendingImport() {
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const p=state.pendingImport; if(!p) return;
   p.newItems.forEach(i=>applyImportItem(i,false));
   el('importConflictList').querySelectorAll('[data-conflict-choice]').forEach(sel=>{
@@ -1932,6 +2083,7 @@ function showRestorePreview(payload) {
 }
 
 function applyPendingRestore() {
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const payload=state.pendingRestore; if(!payload) return;
   try { localStorage.setItem('ot30-basal-v6-pre-restore',JSON.stringify(fullStatePayload())); } catch(_) {}
   state.measurements=payload.measurements.map(normalizeMeasurement).filter(m=>isDateKey(m.date)&&Number.isFinite(m.temperature));
@@ -2031,8 +2183,31 @@ function wireUi() {
   el('restorePreviewDialog').addEventListener('cancel',e=>{e.preventDefault();closeRestore();});
   el('applyRestore').addEventListener('click',applyPendingRestore);
 
-  el('forgetDevice').addEventListener('click',()=>{ state.device=null; if(state.reconnectTimer) clearTimeout(state.reconnectTimer); toast('Lokale Geräteauswahl gelöscht. Browser-Berechtigungen können weiterhin bestehen.'); });
-  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ renderBackupStatus(); if(state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{}); } });
+  el('forgetDevice').addEventListener('click',()=>{
+    if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
+    const device = state.device;
+    if(state.reconnectTimer) clearTimeout(state.reconnectTimer);
+    if(state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
+    state.characteristic=null; state.device=null;
+    if(device) {
+      device.removeEventListener?.('gattserverdisconnected',onDisconnected);
+      if(device.gatt.connected) device.gatt.disconnect();
+    }
+    setConnection('offline','Nicht verbunden'); el('connectButton').textContent='OT30 verbinden';
+    el('syncMessage').textContent='Tippe auf „OT30 verbinden“, um das Gerät erneut auszuwählen.';
+    toast('Lokale Geräteauswahl gelöscht. Browser-Berechtigungen können weiterhin bestehen.');
+    setSyncText();
+  });
+  el('syncRetrySave')?.addEventListener('click',()=>flushSyncQueue());
+  window.addEventListener('pagehide',()=>flushSyncQueue(false));
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='hidden') flushSyncQueue(false);
+    else if(document.visibilityState==='visible'){
+      if (state.syncStorageError) flushSyncQueue();
+      renderAfterSync(); renderBackupStatus();
+      if(state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{});
+    }
+  });
   window.addEventListener('resize',()=>{ clearTimeout(state._resizeTimer); state._resizeTimer=setTimeout(()=>{ renderContinuousChart(); drawSettingsPreview(); if(el('cycleLengthDialog').open) renderCycleTrendChart(); },120); });
 }
 

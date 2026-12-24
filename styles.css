@@ -302,3 +302,18 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 6px; color
   .import-summary { grid-template-columns: repeat(2,1fr); gap: 5px; }
 }
 .latest-time-hint { margin-top: 8px; }
+
+/* V6.1: Bluetooth reception diagnostics, using the active theme. */
+.sync-diagnostics { margin-top: 15px; padding: 12px; border: 1px solid var(--line); border-radius: 15px; background: rgba(255,255,255,.82); }
+.sync-diagnostics summary { color: var(--primary-dark); font-size: 13px; font-weight: 750; cursor: pointer; }
+.sync-diagnostics p { margin: 10px 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.sync-diagnostics p.sync-error { color: var(--danger); }
+.sync-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sync-counts > div { background: var(--primary-soft); padding: 9px; border-radius: 10px; display: grid; gap: 3px; }
+.sync-counts strong { color: var(--primary-dark); font-size: 20px; font-variant-numeric: tabular-nums; }
+.sync-counts small, .sync-newest small, .sync-packet-info { font-size: 11px; color: var(--muted); }
+.sync-newest { display: grid; gap: 4px; margin-top: 10px; }
+.sync-newest strong { font-size: 13px; overflow-wrap: anywhere; }
+.sync-packet-info { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.sync-packet-info:empty { display: none; }
+#syncRetrySave { width: 100%; margin-top: 10px; }
