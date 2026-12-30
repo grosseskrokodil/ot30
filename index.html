@@ -10,7 +10,7 @@
 <title>Basaltemperatur</title>
 <link href="manifest.webmanifest" rel="manifest"/>
 <link href="icon.svg" rel="icon" type="image/svg+xml"/>
-<link href="styles.css?v=6.1" rel="stylesheet"/>
+<link href="styles.css?v=6.2" rel="stylesheet"/>
 </head>
 <body>
 <div class="app-shell">
@@ -52,6 +52,21 @@
 </div>
 <div class="sync-newest"><small>Neuester empfangener Messwert</small><strong id="syncNewest">–</strong></div>
 <small class="sync-packet-info" id="syncPacketInfo"></small>
+<div class="sync-channel-list" aria-label="Bluetooth-Empfangskanäle">
+<div class="sync-channel-row"><strong>FFF1</strong><div><span class="sync-channel-status" id="syncStatusFFF1">nicht verbunden</span><small id="syncCountFFF1">0 Pakete · 0 Messwerte · 0 andere</small></div></div>
+<div class="sync-channel-row"><strong>FFF2</strong><div><span class="sync-channel-status" id="syncStatusFFF2">nicht verbunden</span><small id="syncCountFFF2">0 Pakete · 0 Messwerte · 0 andere</small></div></div>
+<div class="sync-channel-row"><strong>FFF4</strong><div><span class="sync-channel-status" id="syncStatusFFF4">nicht verbunden</span><small id="syncCountFFF4">0 Pakete · 0 Messwerte · 0 andere</small></div></div>
+</div>
+<div class="sync-readings">
+<div><small>Geräteuhr · 2A2B</small><span id="syncClockStatus">Noch nicht gelesen</span></div>
+<div><small>FFF4 · Lesewert</small><span id="syncFff4Read">Noch nicht gelesen</span></div>
+</div>
+<div class="sync-diagnostic-actions">
+<button class="secondary-button" id="syncRestart" type="button">Erneut synchronisieren</button>
+<button class="secondary-button" id="syncExportLog" type="button">Bluetooth-Protokoll exportieren</button>
+</div>
+<small class="sync-packet-info" id="syncLogCount">0 Protokolleinträge seit Öffnen</small>
+<small class="sync-log-note">Das Protokoll enthält empfangene Temperaturdaten. Vor dem Schließen oder Neuladen exportieren.</small>
 <button class="secondary-button hidden" id="syncRetrySave" type="button">Speichern erneut versuchen</button>
 </details>
 </div>
@@ -308,7 +323,7 @@
 <div class="card">
 <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
 <div class="app-info-grid">
-<span>Version</span><strong>6.1</strong>
+<span>Version</span><strong>6.2</strong>
 <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
 <span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
 <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
@@ -465,6 +480,6 @@
 </div>
 </div>
 </dialog>
-<script src="app.js?v=6.1"></script>
+<script src="app.js?v=6.2"></script>
 </body>
 </html>

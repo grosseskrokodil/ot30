@@ -1,5 +1,13 @@
 const OT30_SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const OT30_MEASUREMENT = '0000fff1-0000-1000-8000-00805f9b34fb';
+const OT30_CHANNELS = {
+  FFF1: OT30_MEASUREMENT,
+  FFF2: '0000fff2-0000-1000-8000-00805f9b34fb',
+  FFF4: '0000fff4-0000-1000-8000-00805f9b34fb',
+};
+const CLOCK_SERVICE = '00001805-0000-1000-8000-00805f9b34fb';
+const CLOCK_CHARACTERISTIC = '00002a2b-0000-1000-8000-00805f9b34fb';
+const BLE_LOG_LIMIT = 4000;
 const STORAGE_KEY = 'ot30-basal-v6';
 const LEGACY_KEYS = ['ot30-basal-v5', 'ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
@@ -56,6 +64,16 @@ const state = {
   calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   device: null,
   characteristic: null,
+  bleChannels: {},
+  bleConnectionId: 0,
+  bleLog: [],
+  bleLogDropped: 0,
+  bleLogSequence: 0,
+  bleClock: null,
+  bleStatusRead: null,
+  bleReadChannel: null,
+  bleRestarting: false,
+  bleSelecting: false,
   lastSync: null,
   syncStats: newSyncStats(),
   syncQueue: [],
@@ -319,7 +337,11 @@ function decodeOt30Packet(dataView) {
 }
 
 function newSyncStats() {
-  return { received: 0, added: 0, duplicate: 0, errors: 0, latest: null, lastError: '', lastPacketLength: null };
+  return {
+    connectionId: null, received: 0, added: 0, duplicate: 0, errors: 0,
+    other: 0, latest: null, lastError: '', lastPacketLength: null,
+    channels: Object.fromEntries(Object.keys(OT30_CHANNELS).map(key=>[key,{received:0,measurements:0,errors:0,other:0,added:0,duplicate:0,latest:null}])),
+  };
 }
 
 // Check the observed OT30 temperature/timestamp format before accepting a measurement.
@@ -334,29 +356,100 @@ function validateOt30Measurement(m) {
   }
 }
 
-// Decode immediately: some BLE bridges reuse the characteristic's DataView.
-// No database write, sorting or full UI render happens in the event handler.
-function onMeasurement(event) {
+// A diagnostic session is only held in memory; no cycle data or settings are
+// included in the exported log. Keep logs across reconnects, with a clear limit.
+function bleLog(event, details={}) {
+  const entry = {seq: ++state.bleLogSequence, at: new Date().toISOString(), connection:state.bleConnectionId, event, ...details};
+  if (state.bleLog.length >= BLE_LOG_LIMIT) {
+    state.bleLog.splice(0, 100);
+    state.bleLogDropped += 100;
+  }
+  state.bleLog.push(entry);
+  return entry;
+}
+
+function bleError(error) {
+  return `${error?.name || 'Error'}: ${error?.message || String(error)}`;
+}
+
+function copyBleValue(value) {
+  if (value && value.buffer && Number.isInteger(value.byteLength)) {
+    return Uint8Array.from(new Uint8Array(value.buffer, value.byteOffset || 0, value.byteLength));
+  }
+  if (value instanceof ArrayBuffer) return Uint8Array.from(new Uint8Array(value));
+  throw new Error('Datenpaket fehlt oder hat ein unbekanntes Format');
+}
+
+function bleHex(bytes) {
+  return Array.from(bytes,b=>b.toString(16).padStart(2,'0').toUpperCase()).join('-');
+}
+
+// Precisely the single-record format confirmed in earlier OT30 captures.
+// The extra channels can also carry control packets. Do not treat them as
+// temperatures just because the payload happens to be 13 bytes long.
+function looksLikeOt30Measurement(bytes) {
+  return bytes.length === 13 && bytes[0] === 0x06 && bytes[4] === 0xfe && bytes[12] === 0x06;
+}
+
+function newerBleMeasurement(previous, decoded) {
+  return !previous || decoded.date+'T'+decoded.time > previous.date+'T'+previous.time ? decoded : previous;
+}
+
+// Snapshot the bytes immediately (BLE bridges can reuse a DataView).
+// No storage access or chart rebuild takes place inside the reception loop.
+function onMeasurement(event, channel='FFF1') {
   if (state.syncNewConnection && !state.syncQueue.length) {
     state.syncStats = newSyncStats();
+    state.syncStats.connectionId = state.bleConnectionId;
     state.syncNewConnection = false;
   }
   const stats = state.syncStats;
+  const perChannel = stats.channels[channel];
+  if (!perChannel) return;
   stats.received++;
+  perChannel.received++;
+  let bytes = null;
+  let classification = 'unbekannt';
+  let decoded = null;
+  let problem = '';
   try {
-    const value = event.target.value;
-    stats.lastPacketLength = value?.byteLength ?? null;
-    const decoded = decodeOt30Packet(value);
-    validateOt30Measurement(decoded);
-    state.syncQueue.push(decoded);
-    if (!stats.latest || decoded.date + 'T' + decoded.time > stats.latest.date + 'T' + stats.latest.time) {
-      stats.latest = decoded;
+    bytes = copyBleValue(event.target?.value ?? event.value);
+    stats.lastPacketLength = bytes.length;
+    if (looksLikeOt30Measurement(bytes)) {
+      decoded = decodeOt30Packet(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength));
+      validateOt30Measurement(decoded);
+      // The manufacturer's measuring range is 32.00–43.99 °C.
+      // Compare integer hundredths to avoid binary rounding at the bounds.
+      const hundredths = Math.round(decoded.temperature*100);
+      if (hundredths < 3200 || hundredths > 4399) throw new Error('Temperatur außerhalb des OT30-Messbereichs');
+      decoded.channel = channel;
+      state.syncQueue.push(decoded);
+      perChannel.measurements++;
+      perChannel.latest = newerBleMeasurement(perChannel.latest, decoded);
+      stats.latest = newerBleMeasurement(stats.latest, decoded);
+      classification = 'messwert';
+    } else if (channel === 'FFF1') {
+      // FFF1 previously transmitted only the verified 13-byte measurement format.
+      // Preserve unrecognized frames in the log instead of guessing/truncating.
+      throw new Error(`Nicht bestätigtes FFF1-Datenformat (${bytes.length} Byte)`);
+    } else {
+      stats.other++;
+      perChannel.other++;
+      classification = 'status-oder-unbekannt';
     }
   } catch (e) {
     stats.errors++;
-    stats.lastError = String(e.message || e);
-    console.warn('OT30 Paket konnte nicht dekodiert werden', e);
+    perChannel.errors++;
+    problem = String(e.message || e);
+    stats.lastError = channel+': '+problem;
+    classification = 'fehlerhaft';
+    decoded = null;
+    console.warn('OT30 Paket konnte nicht sicher dekodiert werden', e);
   }
+  bleLog('paket',{channel,uuid:OT30_CHANNELS[channel],length:bytes?.length ?? null,
+    hex:bytes ? bleHex(bytes) : null, classification, duringRead:state.bleReadChannel===channel,
+    ...(decoded?{measurement:{date:decoded.date,time:decoded.time,temperature:decoded.temperature}}:{}),
+    ...(problem?{error:problem}:{})});
   if (!state.syncReceiving) {
     state.syncReceiving = true;
     setSyncText();
@@ -381,12 +474,14 @@ function flushSyncQueue(render = true) {
   const known = new Set(previous.map(makeId));
   const additions = [];
   let duplicates = 0;
+  const channelChanges = Object.fromEntries(Object.keys(OT30_CHANNELS).map(key=>[key,{added:0,duplicate:0}]));
   for (const decoded of state.syncQueue) {
     const m = normalizeMeasurement({date:decoded.date,time:decoded.time,temperature:decoded.temperature,source:'OT30'});
     const key = makeId(m);
-    if (known.has(key)) { duplicates++; continue; }
+    const changes = channelChanges[decoded.channel || 'FFF1'];
+    if (known.has(key)) { duplicates++; changes.duplicate++; continue; }
     known.add(key);
-    additions.push(m);
+    additions.push(m); changes.added++;
   }
   if (additions.length) state.measurements = previous.concat(additions).sort((a,b)=>measurementDate(a)-measurementDate(b));
   state.lastSync = new Date().toISOString();
@@ -397,6 +492,7 @@ function flushSyncQueue(render = true) {
     state.measurements = previous;
     state.lastSync = previousLastSync;
     state.syncStorageError = true;
+    bleLog('speicher-fehler',{pending:state.syncQueue.length,error:bleError(e)});
     console.error('OT30 Messwerte konnten nicht gespeichert werden', e);
     if (render) setSyncText();
     return false;
@@ -405,6 +501,11 @@ function flushSyncQueue(render = true) {
   state.syncStorageError = false;
   stats.added += additions.length;
   stats.duplicate += duplicates;
+  for (const [channel, changes] of Object.entries(channelChanges)) {
+    stats.channels[channel].added += changes.added;
+    stats.channels[channel].duplicate += changes.duplicate;
+  }
+  bleLog('gespeichert',{added:additions.length,duplicate:duplicates,channels:channelChanges});
   state.syncRenderPending = true;
   if (render) renderAfterSync();
   return true;
@@ -429,56 +530,215 @@ function setConnection(status, text) {
   el('connectionText').textContent = text;
 }
 
+// All GATT access is read/subscribe only. We deliberately do not send any
+// vendor-specific write commands (FFF3 or FFF4), nor change the device clock.
+function detachBleChannels() {
+  for (const entry of Object.values(state.bleChannels)) {
+    if (entry.characteristic && entry.listener) {
+      entry.characteristic.removeEventListener('characteristicvaluechanged',entry.listener);
+    }
+    entry.characteristic = null;
+    entry.listener = null;
+    if (entry.status === 'aktiv' || entry.status === 'anmelden') entry.status = 'getrennt';
+  }
+  state.characteristic = null;
+}
+
+function channelState(channel) {
+  return state.bleChannels[channel] || {status:'nicht verbunden',error:''};
+}
+
+function ensureBleConnection(device, connectionId) {
+  if (state.device !== device || state.bleConnectionId !== connectionId || !device.gatt.connected) {
+    throw new Error('Bluetooth-Verbindung während des Vorgangs getrennt');
+  }
+}
+
+// Optional reads/discovery must not prevent reception indefinitely on Bluefy.
+// Web Bluetooth has no cancellation for a pending GATT operation; report a
+// timeout explicitly rather than treating it as proof that a channel is absent.
+async function bleOptional(operation, label, timeout=4500) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' – Zeitüberschreitung')),timeout);}),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 async function attachDevice(device) {
   if (!device) return;
   if (state.attachPromise) return state.attachPromise;
   if (state.device === device && device.gatt.connected && state.characteristic) return;
+  if (!flushSyncQueue()) throw new Error('Empfangene Messwerte noch nicht gespeichert');
   const task = attachDeviceOnce(device);
   state.attachPromise = task;
+  setSyncText();
   try { return await task; }
-  finally { if (state.attachPromise === task) state.attachPromise = null; }
+  finally {
+    if (state.attachPromise === task) state.attachPromise = null;
+    setSyncText();
+  }
 }
 
 async function attachDeviceOnce(device) {
-  // Save any packets from the previous connection before changing listeners.
-  flushSyncQueue();
-  if (state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-  state.characteristic = null;
-  if (state.device && state.device !== device) state.device.removeEventListener?.('gattserverdisconnected', onDisconnected);
+  clearTimeout(state.reconnectTimer);
+  detachBleChannels();
+  if (state.device && state.device !== device) state.device.removeEventListener?.('gattserverdisconnected',onDisconnected);
   state.device = device;
-  device.removeEventListener?.('gattserverdisconnected', onDisconnected);
-  device.addEventListener('gattserverdisconnected', onDisconnected);
+  device.removeEventListener?.('gattserverdisconnected',onDisconnected);
+  device.addEventListener('gattserverdisconnected',onDisconnected);
+  const connectionId = ++state.bleConnectionId;
+  state.bleChannels = Object.fromEntries(Object.keys(OT30_CHANNELS).map(channel=>[channel,{status:'suche',characteristic:null,listener:null,error:''}]));
+  state.bleClock = null;
+  state.bleStatusRead = null;
+  state.bleReadChannel = null;
+  state.syncNewConnection = true;
   setConnection('connecting','Verbinde…');
-  let characteristic;
+  el('syncMessage').textContent = 'Bluetooth-Kanäle werden vorbereitet. Bitte den Upload erst nach „OT30 verbunden“ auslösen.';
+  bleLog('verbindung-start');
+  setSyncText();
   try {
     const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+    ensureBleConnection(device,connectionId);
+    bleLog('gatt-verbunden');
     const service = await server.getPrimaryService(OT30_SERVICE);
-    characteristic = await service.getCharacteristic(OT30_MEASUREMENT);
-    characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-    // Set reception state BEFORE subscribing: notifications can arrive immediately.
-    state.syncNewConnection = true;
-    state.characteristic = characteristic;
-    characteristic.addEventListener('characteristicvaluechanged', onMeasurement);
-    await characteristic.startNotifications();
-    if (!device.gatt.connected || state.characteristic !== characteristic) throw new Error('Verbindung während der Anmeldung getrennt');
+    ensureBleConnection(device,connectionId);
+
+    // Register the known FFF1 listener first; register ALL available listeners
+    // before enabling indications. Subscribe optional channels BEFORE FFF1
+    // because some devices start dumping their memory when FFF1 is enabled.
+    for (const channel of ['FFF1','FFF2','FFF4']) {
+      const entry = state.bleChannels[channel];
+      try {
+        const get = ()=>service.getCharacteristic(OT30_CHANNELS[channel]);
+        const ch = await bleOptional(get,channel+' suchen',channel==='FFF1'?8000:4500);
+        ensureBleConnection(device,connectionId);
+        if (!ch) throw new Error('Schnittstelle nicht verfügbar');
+        const listener = event=>{
+          if (state.bleConnectionId !== connectionId || state.bleChannels[channel] !== entry || entry.characteristic !== ch) return;
+          onMeasurement(event,channel);
+        };
+        entry.characteristic = ch; entry.listener = listener;
+        ch.addEventListener('characteristicvaluechanged',listener);
+        entry.status = 'gefunden';
+        bleLog('kanal-gefunden',{channel,uuid:OT30_CHANNELS[channel]});
+      } catch (e) {
+        ensureBleConnection(device,connectionId);
+        entry.status = 'nicht verfügbar'; entry.error = bleError(e);
+        bleLog('kanal-fehler',{channel,operation:'finden',error:entry.error});
+      }
+    }
+    for (const channel of ['FFF2','FFF4','FFF1']) {
+      const entry = state.bleChannels[channel];
+      if (!entry.characteristic) continue;
+      entry.status = 'anmelden';
+      bleLog('anmelden-start',{channel});
+      try {
+        const ch = entry.characteristic;
+        const start = ()=>ch.startNotifications();
+        await bleOptional(start,channel+' anmelden',channel==='FFF1'?8000:4500);
+        ensureBleConnection(device,connectionId);
+        entry.status = 'aktiv';
+        if (channel === 'FFF1' || !state.characteristic) state.characteristic = ch;
+        bleLog('kanal-aktiv',{channel});
+      } catch (e) {
+        ensureBleConnection(device,connectionId);
+        entry.status = 'nicht bestätigt'; entry.error = bleError(e);
+        bleLog('kanal-fehler',{channel,operation:'anmelden',error:entry.error});
+        // Keep the listener for an optional timed-out subscription. Any late
+        // notifications are still logged, without assuming registration worked.
+      }
+    }
+    if (!state.characteristic) throw new Error('Kein Empfangskanal konnte aktiviert werden');
+    ensureBleConnection(device,connectionId);
+    const allActive = Object.values(state.bleChannels).every(entry=>entry.status==='aktiv');
+    setConnection('online','OT30 verbunden');
+    el('syncMessage').textContent = allActive
+      ? 'Alle drei Empfangskanäle aktiv. Drücke am OT30 die Taste für Speicher/Upload.'
+      : 'OT30 verbunden. Nicht alle Kanäle konnten aktiviert werden (siehe Diagnose). Drücke am OT30 die Taste für Speicher/Upload.';
+    el('connectButton').textContent = 'OT30 verbunden';
+    bleLog('empfang-bereit',{active:Object.keys(state.bleChannels).filter(k=>state.bleChannels[k].status==='aktiv')});
+    setSyncText();
+
+    // Read optional information only after the reception listeners are ready.
+    await readOt30Diagnostics(server,device,connectionId);
+    ensureBleConnection(device,connectionId);
   } catch (e) {
-    if (characteristic) characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-    state.characteristic = null;
+    bleLog('verbindung-fehler',{error:bleError(e)});
+    detachBleChannels();
     flushSyncQueue();
     throw e;
   }
-  setConnection('online','OT30 verbunden');
-  el('syncMessage').textContent = 'Verbunden. Drücke am OT30 die Taste für Speicher/Upload – eintreffende Messwerte werden automatisch übernommen.';
-  el('connectButton').textContent = 'OT30 verbunden';
+  setSyncText();
+}
+
+function decodeDeviceClock(bytes, phoneTime=new Date()) {
+  // Bluetooth Current Time: Date Time (7), day of week, fractions256, reason.
+  if (bytes.length !== 10) throw new Error(`Unerwartete Uhren-Paketlänge: ${bytes.length}`);
+  const year=bytes[0]|bytes[1]<<8, month=bytes[2], day=bytes[3], h=bytes[4], m=bytes[5], sec=bytes[6];
+  const pad=v=>String(v).padStart(2,'0');
+  const civil=Date.UTC(year,month-1,day,h,m,sec);
+  const d=new Date(civil);
+  if (year<1900 || d.getUTCFullYear()!==year || d.getUTCMonth()+1!==month || d.getUTCDate()!==day || h>23 || m>59 || sec>59) throw new Error('Geräteuhr liefert ein ungültiges oder nicht gesetztes Datum');
+  const phoneCivil=Date.UTC(phoneTime.getFullYear(),phoneTime.getMonth(),phoneTime.getDate(),phoneTime.getHours(),phoneTime.getMinutes(),phoneTime.getSeconds());
+  return {
+    deviceDate:`${year}-${pad(month)}-${pad(day)}`,deviceTime:`${pad(h)}:${pad(m)}:${pad(sec)}`,
+    phoneDate:localDateKey(phoneTime),phoneTime:`${pad(phoneTime.getHours())}:${pad(phoneTime.getMinutes())}:${pad(phoneTime.getSeconds())}`,
+    differenceSeconds: Math.round((civil-phoneCivil)/1000),
+    readAt:phoneTime.toISOString(),
+  };
+}
+
+async function readOt30Diagnostics(server,device,connectionId) {
+  // FFF4 READ can reveal status/control data. Log the direct read response
+  // separately without importing it. Some Web Bluetooth bridges also dispatch
+  // characteristicvaluechanged during reads: mark such events in the log and
+  // apply the same strict signature validation and deduplication to them.
+  const ch=state.bleChannels.FFF4?.characteristic;
+  if (ch) {
+    try {
+      state.bleReadChannel='FFF4';
+      const value=await bleOptional(()=>ch.readValue(),'FFF4 lesen',3000);
+      ensureBleConnection(device,connectionId);
+      const bytes=copyBleValue(value);
+      state.bleStatusRead={hex:bleHex(bytes),length:bytes.length};
+      bleLog('gelesen',{channel:'FFF4',uuid:OT30_CHANNELS.FFF4,...state.bleStatusRead});
+    } catch (e) {
+      ensureBleConnection(device,connectionId);
+      state.bleStatusRead={error:bleError(e)};
+      bleLog('lese-fehler',{channel:'FFF4',error:state.bleStatusRead.error});
+    } finally { if(state.bleConnectionId===connectionId) state.bleReadChannel=null; }
+  }
+  try {
+    const service=await bleOptional(()=>server.getPrimaryService(CLOCK_SERVICE),'Uhr suchen',3000);
+    ensureBleConnection(device,connectionId);
+    const clock=await bleOptional(()=>service.getCharacteristic(CLOCK_CHARACTERISTIC),'Uhr finden',3000);
+    ensureBleConnection(device,connectionId);
+    const value=await bleOptional(()=>clock.readValue(),'Uhr lesen',3000);
+    ensureBleConnection(device,connectionId);
+    const bytes=copyBleValue(value);
+    const raw=bleHex(bytes);
+    bleLog('gelesen',{channel:'2A2B',uuid:CLOCK_CHARACTERISTIC,length:bytes.length,hex:raw});
+    state.bleClock={...decodeDeviceClock(bytes),hex:raw};
+    bleLog('uhr-vergleich',{...state.bleClock});
+  } catch (e) {
+    ensureBleConnection(device,connectionId);
+    state.bleClock={error:bleError(e)};
+    bleLog('lese-fehler',{channel:'2A2B',error:state.bleClock.error});
+  }
   setSyncText();
 }
 
 async function connectOt30(manual=true) {
   if (!navigator.bluetooth) {
     setConnection('offline','Bluetooth nicht verfügbar');
-    el('syncMessage').textContent = 'Dieser Browser unterstützt Web Bluetooth nicht. Öffne die Seite auf dem iPhone in Bluefy oder einem anderen Web-Bluetooth-Browser.';
+    el('syncMessage').textContent = 'Dieser Browser unterstützt Web Bluetooth nicht. Öffne die Seite auf dem iPhone in Bluefy.';
     return;
   }
+  if (state.bleSelecting || state.bleRestarting || state.attachPromise) return;
+  state.bleSelecting = true;
   try {
     let device = null;
     if (!manual && navigator.bluetooth.getDevices) {
@@ -487,56 +747,156 @@ async function connectOt30(manual=true) {
       if (!device) return;
     }
     if (!device) {
-      device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'OT30' }], optionalServices: [OT30_SERVICE] });
+      device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'OT30' }], optionalServices: [OT30_SERVICE,CLOCK_SERVICE] });
+    }
+    // A manual device selection may newly grant access to the clock service.
+    // Retry just the optional reads if still connected to this very device.
+    if (state.device === device && device.gatt.connected && state.characteristic) {
+      if (!state.bleClock || state.bleClock.error) {
+        await readOt30Diagnostics(device.gatt,device,state.bleConnectionId);
+      }
+    } else await attachDevice(device);
+  } catch (e) {
+    bleLog('auswahl-oder-verbindungsfehler',{error:bleError(e)});
+    console.warn('Bluetooth-Verbindung fehlgeschlagen',e);
+    if (!state.characteristic) {
+      setConnection('offline','Nicht verbunden');
+      el('connectButton').textContent = 'OT30 verbinden';
+      el('syncMessage').textContent = 'Verbindung nicht hergestellt. Bitte OT30 einschalten und erneut versuchen.';
+      if (manual) toast('Verbindung nicht hergestellt. Bitte OT30 einschalten und erneut versuchen.');
+    }
+  } finally {
+    state.bleSelecting=false;
+    setSyncText();
+  }
+}
+
+async function restartOt30Sync() {
+  if (!navigator.bluetooth || state.bleRestarting || state.bleSelecting || state.attachPromise) return;
+  if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
+  const device=state.device;
+  if (!device) return connectOt30(true);
+  state.bleRestarting=true;
+  clearTimeout(state.reconnectTimer);
+  bleLog('erneut-synchronisieren');
+  setConnection('connecting','Verbinde erneut…');
+  setSyncText();
+  try {
+    detachBleChannels();
+    if (device.gatt.connected) {
+      // Reconnect only the Bluetooth link; do not remove bonding, reset the
+      // thermometer, write its memory, or alter any local app data.
+      device.gatt.disconnect();
+      await new Promise(resolve=>setTimeout(resolve,300));
     }
     await attachDevice(device);
   } catch (e) {
-    console.warn('Bluetooth-Verbindung fehlgeschlagen', e);
+    bleLog('erneut-synchronisieren-fehler',{error:bleError(e)});
     setConnection('offline','Nicht verbunden');
-    el('connectButton').textContent = 'OT30 verbinden';
-    if (manual) toast('Verbindung nicht hergestellt. Bitte OT30 einschalten und erneut versuchen.');
+    el('connectButton').textContent='OT30 verbinden';
+    el('syncMessage').textContent='Bitte schalte das OT30 ein und tippe erneut auf „Erneut synchronisieren“ oder „OT30 verbinden“.';
+  } finally {
+    state.bleRestarting=false;
+    setSyncText();
   }
 }
 
 function onDisconnected(event) {
-  if (event?.target && event.target !== state.device) return;
-  if (state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-  state.characteristic = null;
+  if (event?.target && event.target!==state.device) return;
+  if (state.device?.gatt.connected) return; // stale delayed event from a manual reconnect
+  detachBleChannels();
+  bleLog('verbindung-getrennt');
   flushSyncQueue();
+  if (state.bleRestarting || !state.device) return;
   setConnection('offline','Verbindung getrennt');
-  el('connectButton').textContent = 'OT30 verbinden';
-  el('syncMessage').textContent = 'OT30 getrennt. Die App versucht die Verbindung automatisch wiederherzustellen.';
+  el('connectButton').textContent='OT30 verbinden';
+  el('syncMessage').textContent='OT30 getrennt. Die App versucht die Verbindung automatisch wiederherzustellen.';
   clearTimeout(state.reconnectTimer);
-  state.reconnectTimer = setTimeout(async () => {
-    try { if (state.device) await attachDevice(state.device); } catch (_) {}
-  }, 2500);
+  state.reconnectTimer=setTimeout(async()=>{
+    try { if(state.device && !state.bleRestarting) await attachDevice(state.device); } catch (_) {}
+  },2500);
+  setSyncText();
+}
+
+function clockDiagnosticText(clock) {
+  if (!clock) return 'Noch nicht gelesen';
+  if (clock.error) return 'Nicht lesbar: '+clock.error+' · ggf. OT30 erneut auswählen';
+  const diff=clock.differenceSeconds;
+  const abs=Math.abs(diff), h=Math.floor(abs/3600), m=Math.floor(abs%3600/60), sec=abs%60;
+  const delta=[h? h+' h':'',m?m+' min':'',sec+' s'].filter(Boolean).join(' ');
+  return `${formatDate(clock.deviceDate)} · ${clock.deviceTime} · iPhone beim Lesen: ${formatDate(clock.phoneDate)} · ${clock.phoneTime} · ${abs<5?'Uhren stimmen ungefähr überein':delta+(diff>0?' vor der iPhone-Uhr':' hinter der iPhone-Uhr')}`;
+}
+
+function buildBluetoothLog() {
+  const channels=Object.fromEntries(Object.keys(OT30_CHANNELS).map(key=>{
+    const v=channelState(key);
+    return [key,{uuid:OT30_CHANNELS[key],status:v.status,error:v.error||null,...state.syncStats.channels[key]}];
+  }));
+  return {
+    format:'ot30-ble-diagnostic-v1',appVersion:'6.2',exportedAt:new Date().toISOString(),
+    connection:state.bleConnectionId,statistics:state.syncStats,channels,
+    clock:state.bleClock,fff4Read:state.bleStatusRead,
+    pendingMeasurements:state.syncQueue.length,storageError:state.syncStorageError,
+    droppedOldLogEntries:state.bleLogDropped,events:state.bleLog.slice(),
+  };
+}
+
+async function exportBluetoothLog() {
+  const filename=`ot30-bluetooth-v6.2-${localDateKey(new Date())}.json`;
+  const content=JSON.stringify(buildBluetoothLog(),null,2);
+  try {
+    if (navigator.share && typeof File==='function') {
+      const file=new File([content],filename,{type:'application/json'});
+      if (!navigator.canShare || navigator.canShare({files:[file]})) {
+        await navigator.share({files:[file],title:'OT30 Bluetooth-Diagnose'});
+        return;
+      }
+    }
+    download(filename,content,'application/json');
+  } catch (e) {
+    if (e?.name==='AbortError') return;
+    download(filename,content,'application/json');
+  }
 }
 
 function setSyncText() {
   const stats = state.syncStats;
   if (state.syncReceiving) el('syncSummary').textContent = 'Empfang läuft…';
-  else if (stats.received > 0) el('syncSummary').textContent = `${stats.received} empfangen · ${stats.added} neu · ${stats.duplicate} bereits vorhanden`;
+  else if (stats.received>0) el('syncSummary').textContent = `${stats.received} empfangen · ${stats.added} neu · ${stats.duplicate} bereits vorhanden`;
   else if (state.lastSync) el('syncSummary').textContent = `Letzte Synchronisation ${new Date(state.lastSync).toLocaleString('de-DE')}`;
   else el('syncSummary').textContent = 'Noch keine Synchronisation';
-  // Optional elements also allow a mixed cached HTML/JS version to start safely.
   if (!el('syncDiagnostics')) return;
-  el('syncReceived').textContent = stats.received;
-  el('syncAdded').textContent = stats.added;
-  el('syncDuplicates').textContent = stats.duplicate;
-  el('syncErrors').textContent = stats.errors;
-  el('syncNewest').textContent = stats.latest ? `${formatDate(stats.latest.date)} · ${stats.latest.time} · ${tempLabel(stats.latest.temperature)}` : '–';
-  el('syncPacketInfo').textContent = stats.lastPacketLength === null ? '' : `Letztes Paket: ${stats.lastPacketLength} Byte${stats.lastError ? ' · Letzter Paketfehler: ' + stats.lastError : ''}`;
-  el('syncRetrySave').classList.toggle('hidden', !state.syncStorageError);
-  const status = el('syncDiagnosticStatus');
-  status.classList.toggle('sync-error', state.syncStorageError || stats.errors > 0);
-  if (state.syncStorageError) status.textContent = `Speichern fehlgeschlagen: ${state.syncQueue.length} gültige Pakete warten. Bitte nicht neu laden, sondern Speichern erneut versuchen.`;
-  else if (state.syncReceiving) status.textContent = 'Daten werden empfangen und gesammelt…';
-  else if (state.syncRenderPending) status.textContent = 'Messwerte gespeichert. Anzeige wird aktualisiert.';
-  else if (state.syncNewConnection && state.characteristic) status.textContent = stats.received ? 'Warte auf Daten der neuen Verbindung. Zahlen zeigen den letzten Empfang.' : 'Verbunden – noch kein Datenpaket empfangen. Drücke am OT30 auf Upload.';
-  else if (!stats.received) status.textContent = 'Noch kein Datenpaket seit dem Öffnen empfangen.';
-  else if (stats.errors) status.textContent = 'Empfang beendet · Paketfehler erkannt.';
-  else if (stats.added) status.textContent = 'Neue Messwerte gespeichert.';
-  else status.textContent = 'Empfang beendet · alle gültigen Werte bereits vorhanden.';
+  el('syncReceived').textContent=stats.received;
+  el('syncAdded').textContent=stats.added;
+  el('syncDuplicates').textContent=stats.duplicate;
+  el('syncErrors').textContent=stats.errors;
+  el('syncNewest').textContent=stats.latest ? `${formatDate(stats.latest.date)} · ${stats.latest.time} · ${tempLabel(stats.latest.temperature)} (${stats.latest.channel||'FFF1'})` : '–';
+  el('syncPacketInfo').textContent=stats.lastPacketLength===null?'':`Letztes Paket: ${stats.lastPacketLength} Byte · ${stats.other} Status-/unbekannte Pakete${stats.lastError?' · Letzter Fehler: '+stats.lastError:''}`;
+  el('syncRetrySave').classList.toggle('hidden',!state.syncStorageError);
+  const status=el('syncDiagnosticStatus');
+  status.classList.toggle('sync-error',state.syncStorageError||stats.errors>0);
+  if (state.syncStorageError) status.textContent=`Speichern fehlgeschlagen: ${state.syncQueue.length} gültige Pakete warten. Bitte nicht neu laden, sondern Speichern erneut versuchen.`;
+  else if (state.syncReceiving) status.textContent='Daten werden empfangen und gesammelt…';
+  else if (state.syncRenderPending) status.textContent='Messwerte gespeichert. Anzeige wird aktualisiert.';
+  else if (state.syncNewConnection && state.characteristic) status.textContent=stats.received?'Warte auf Daten der neuen Verbindung. Paketanzahlen zeigen den letzten Empfang.':'Verbunden – noch kein Datenpaket empfangen. Drücke am OT30 auf Upload.';
+  else if (!stats.received) status.textContent='Noch kein Datenpaket seit dem Öffnen empfangen.';
+  else if (stats.errors) status.textContent='Empfang beendet · Paketfehler erkannt.';
+  else if (stats.added) status.textContent='Neue Messwerte gespeichert.';
+  else if (stats.duplicate) status.textContent='Empfang beendet · alle erkannten Messwerte bereits vorhanden.';
+  else status.textContent='Empfang beendet · nur Status- oder unbekannte Pakete.';
+  for (const channel of Object.keys(OT30_CHANNELS)) {
+    const entry=channelState(channel), counts=stats.channels[channel];
+    const st=el('syncStatus'+channel), ct=el('syncCount'+channel);
+    if (st) {
+      st.textContent=entry.status+(entry.error?' · '+entry.error:'');
+      st.classList.toggle('is-active',entry.status==='aktiv');
+    }
+    if (ct) ct.textContent=`${counts.received} Pakete · ${counts.measurements} Messwerte · ${counts.other} andere${counts.errors?' · '+counts.errors+' Fehler':''}`;
+  }
+  if(el('syncClockStatus')) el('syncClockStatus').textContent=clockDiagnosticText(state.bleClock);
+  if(el('syncFff4Read')) el('syncFff4Read').textContent=state.bleStatusRead ? (state.bleStatusRead.error ? 'Nicht lesbar: '+state.bleStatusRead.error : (state.bleStatusRead.hex||'(leer)')) : 'Noch nicht gelesen';
+  if(el('syncLogCount')) el('syncLogCount').textContent=`${state.bleLog.length} Protokolleinträge seit Öffnen${state.bleLogDropped?' · '+state.bleLogDropped+' ältere verworfen':''}`;
+  if(el('syncRestart')) el('syncRestart').disabled=Boolean(state.bleRestarting||state.bleSelecting||state.attachPromise);
 }
 
 function renderLatest() {
@@ -1755,7 +2115,7 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:6,appVersion:'6.1',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:6,appVersion:'6.2',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
@@ -2184,11 +2544,11 @@ function wireUi() {
   el('applyRestore').addEventListener('click',applyPendingRestore);
 
   el('forgetDevice').addEventListener('click',()=>{
+    if (state.attachPromise || state.bleRestarting || state.bleSelecting) return toast('Bitte warten, bis der Bluetooth-Vorgang abgeschlossen ist.');
     if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
     const device = state.device;
     if(state.reconnectTimer) clearTimeout(state.reconnectTimer);
-    if(state.characteristic) state.characteristic.removeEventListener('characteristicvaluechanged', onMeasurement);
-    state.characteristic=null; state.device=null;
+    detachBleChannels(); state.device=null;
     if(device) {
       device.removeEventListener?.('gattserverdisconnected',onDisconnected);
       if(device.gatt.connected) device.gatt.disconnect();
@@ -2199,13 +2559,15 @@ function wireUi() {
     setSyncText();
   });
   el('syncRetrySave')?.addEventListener('click',()=>flushSyncQueue());
+  el('syncRestart')?.addEventListener('click',restartOt30Sync);
+  el('syncExportLog')?.addEventListener('click',exportBluetoothLog);
   window.addEventListener('pagehide',()=>flushSyncQueue(false));
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='hidden') flushSyncQueue(false);
     else if(document.visibilityState==='visible'){
       if (state.syncStorageError) flushSyncQueue();
       renderAfterSync(); renderBackupStatus();
-      if(state.device && !state.device.gatt.connected) attachDevice(state.device).catch(()=>{});
+      if(state.device && !state.device.gatt.connected && !state.bleRestarting && !state.bleSelecting) attachDevice(state.device).catch(()=>{});
     }
   });
   window.addEventListener('resize',()=>{ clearTimeout(state._resizeTimer); state._resizeTimer=setTimeout(()=>{ renderContinuousChart(); drawSettingsPreview(); if(el('cycleLengthDialog').open) renderCycleTrendChart(); },120); });
