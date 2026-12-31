@@ -74,6 +74,10 @@ const state = {
   bleReadChannel: null,
   bleRestarting: false,
   bleSelecting: false,
+  bleConnectionError: null,
+  blePhase: 'nicht verbunden',
+  bleOptionalBlocked: false,
+  bleBaseOnly: false,
   lastSync: null,
   syncStats: newSyncStats(),
   syncQueue: [],
@@ -562,7 +566,11 @@ async function bleOptional(operation, label, timeout=4500) {
   try {
     return await Promise.race([
       Promise.resolve().then(operation),
-      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' – Zeitüberschreitung')),timeout);}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>{
+        const e=new Error(label+' – Zeitüberschreitung');
+        e.name='TimeoutError';
+        reject(e);
+      },timeout);}),
     ]);
   } finally { clearTimeout(timer); }
 }
@@ -582,96 +590,195 @@ async function attachDevice(device) {
   }
 }
 
+function setBlePhase(phase, details={}) {
+  state.blePhase=phase;
+  bleLog('verbindung-schritt',{step:phase,...details});
+  setSyncText();
+}
+
+function bleDelay(ms) { return new Promise(resolve=>setTimeout(resolve,ms)); }
+
+async function connectOriginalGatt(device,connectionId) {
+  // Same GATT call as V6.1. Retry just the connection once after a quick error;
+  // never overlap pending native connect operations.
+  for(let attempt=1;attempt<=2;attempt++) {
+    setBlePhase('GATT verbinden',{attempt});
+    try {
+      const wasConnected=Boolean(device.gatt.connected);
+      const server=wasConnected?device.gatt:await device.gatt.connect();
+      bleLog('gatt-verbunden',{attempt,wasConnected,connected:device.gatt.connected});
+      return server;
+    } catch(e) {
+      bleLog('gatt-verbindungsfehler',{attempt,error:bleError(e),code:e?.code??null});
+      if(attempt===2 || state.device!==device || state.bleConnectionId!==connectionId) throw e;
+      setBlePhase('GATT erneut versuchen',{attempt:2});
+      await bleDelay(750);
+    }
+  }
+}
+
+function registerBleListener(channel,ch,connectionId) {
+  const entry=state.bleChannels[channel];
+  if (!ch) throw new Error('Schnittstelle nicht verfügbar');
+  const listener=event=>{
+    if(state.bleConnectionId!==connectionId || state.bleChannels[channel]!==entry || entry.characteristic!==ch) return;
+    onMeasurement(event,channel);
+  };
+  entry.characteristic=ch;
+  entry.listener=listener;
+  ch.addEventListener('characteristicvaluechanged',listener);
+  entry.status='gefunden';
+  bleLog('kanal-gefunden',{channel,uuid:OT30_CHANNELS[channel]});
+  return entry;
+}
+
 async function attachDeviceOnce(device) {
   clearTimeout(state.reconnectTimer);
   detachBleChannels();
-  if (state.device && state.device !== device) state.device.removeEventListener?.('gattserverdisconnected',onDisconnected);
-  state.device = device;
+  if(state.device && state.device!==device) state.device.removeEventListener?.('gattserverdisconnected',onDisconnected);
+  state.device=device;
   device.removeEventListener?.('gattserverdisconnected',onDisconnected);
   device.addEventListener('gattserverdisconnected',onDisconnected);
-  const connectionId = ++state.bleConnectionId;
-  state.bleChannels = Object.fromEntries(Object.keys(OT30_CHANNELS).map(channel=>[channel,{status:'suche',characteristic:null,listener:null,error:''}]));
-  state.bleClock = null;
-  state.bleStatusRead = null;
-  state.bleReadChannel = null;
-  state.syncNewConnection = true;
+  const connectionId=++state.bleConnectionId;
+  state.bleChannels=Object.fromEntries(Object.keys(OT30_CHANNELS).map(channel=>[channel,{
+    status:channel==='FFF1'?'suche':'wartet auf FFF1',characteristic:null,listener:null,error:''
+  }]));
+  state.bleClock=null;
+  state.bleStatusRead=null;
+  state.bleReadChannel=null;
+  state.bleConnectionError=null;
+  state.bleOptionalBlocked=false;
+  state.syncNewConnection=true;
   setConnection('connecting','Verbinde…');
-  el('syncMessage').textContent = 'Bluetooth-Kanäle werden vorbereitet. Bitte den Upload erst nach „OT30 verbunden“ auslösen.';
-  bleLog('verbindung-start');
-  setSyncText();
+  el('syncMessage').textContent='Stelle zuerst die ursprüngliche OT30-Verbindung her (FFF1).';
+  bleLog('verbindung-start',{mode:'v6.1-basisverbindung',basicTest:state.bleBaseOnly});
+  let server,service;
+
+  // Stage 1: the original, previously working sequence, with no optional
+  // service discovery or extra subscriptions ahead of FFF1.
   try {
-    const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+    server=await connectOriginalGatt(device,connectionId);
+    setBlePhase('FFF0 suchen');
+    service=await server.getPrimaryService(OT30_SERVICE);
+    bleLog('dienst-gefunden',{uuid:OT30_SERVICE});
+    setBlePhase('FFF1 suchen');
+    const ch=await service.getCharacteristic(OT30_MEASUREMENT);
+    const entry=registerBleListener('FFF1',ch,connectionId);
+    state.characteristic=ch; // listen before startNotifications can emit
+    entry.status='anmelden';
+    setBlePhase('FFF1 anmelden');
+    bleLog('anmelden-start',{channel:'FFF1'});
+    await ch.startNotifications();
     ensureBleConnection(device,connectionId);
-    bleLog('gatt-verbunden');
-    const service = await server.getPrimaryService(OT30_SERVICE);
-    ensureBleConnection(device,connectionId);
-
-    // Register the known FFF1 listener first; register ALL available listeners
-    // before enabling indications. Subscribe optional channels BEFORE FFF1
-    // because some devices start dumping their memory when FFF1 is enabled.
-    for (const channel of ['FFF1','FFF2','FFF4']) {
-      const entry = state.bleChannels[channel];
-      try {
-        const get = ()=>service.getCharacteristic(OT30_CHANNELS[channel]);
-        const ch = await bleOptional(get,channel+' suchen',channel==='FFF1'?8000:4500);
-        ensureBleConnection(device,connectionId);
-        if (!ch) throw new Error('Schnittstelle nicht verfügbar');
-        const listener = event=>{
-          if (state.bleConnectionId !== connectionId || state.bleChannels[channel] !== entry || entry.characteristic !== ch) return;
-          onMeasurement(event,channel);
-        };
-        entry.characteristic = ch; entry.listener = listener;
-        ch.addEventListener('characteristicvaluechanged',listener);
-        entry.status = 'gefunden';
-        bleLog('kanal-gefunden',{channel,uuid:OT30_CHANNELS[channel]});
-      } catch (e) {
-        ensureBleConnection(device,connectionId);
-        entry.status = 'nicht verfügbar'; entry.error = bleError(e);
-        bleLog('kanal-fehler',{channel,operation:'finden',error:entry.error});
-      }
-    }
-    for (const channel of ['FFF2','FFF4','FFF1']) {
-      const entry = state.bleChannels[channel];
-      if (!entry.characteristic) continue;
-      entry.status = 'anmelden';
-      bleLog('anmelden-start',{channel});
-      try {
-        const ch = entry.characteristic;
-        const start = ()=>ch.startNotifications();
-        await bleOptional(start,channel+' anmelden',channel==='FFF1'?8000:4500);
-        ensureBleConnection(device,connectionId);
-        entry.status = 'aktiv';
-        if (channel === 'FFF1' || !state.characteristic) state.characteristic = ch;
-        bleLog('kanal-aktiv',{channel});
-      } catch (e) {
-        ensureBleConnection(device,connectionId);
-        entry.status = 'nicht bestätigt'; entry.error = bleError(e);
-        bleLog('kanal-fehler',{channel,operation:'anmelden',error:entry.error});
-        // Keep the listener for an optional timed-out subscription. Any late
-        // notifications are still logged, without assuming registration worked.
-      }
-    }
-    if (!state.characteristic) throw new Error('Kein Empfangskanal konnte aktiviert werden');
-    ensureBleConnection(device,connectionId);
-    const allActive = Object.values(state.bleChannels).every(entry=>entry.status==='aktiv');
+    if(state.characteristic!==ch) throw new Error('FFF1 wurde während der Anmeldung getrennt');
+    entry.status='aktiv';
+    bleLog('kanal-aktiv',{channel:'FFF1'});
+    setBlePhase('FFF1 bereit');
     setConnection('online','OT30 verbunden');
-    el('syncMessage').textContent = allActive
-      ? 'Alle drei Empfangskanäle aktiv. Drücke am OT30 die Taste für Speicher/Upload.'
-      : 'OT30 verbunden. Nicht alle Kanäle konnten aktiviert werden (siehe Diagnose). Drücke am OT30 die Taste für Speicher/Upload.';
-    el('connectButton').textContent = 'OT30 verbunden';
-    bleLog('empfang-bereit',{active:Object.keys(state.bleChannels).filter(k=>state.bleChannels[k].status==='aktiv')});
+    el('connectButton').textContent='OT30 verbunden';
+    el('syncMessage').textContent='FFF1 aktiv. Zusatzkanäle werden jetzt separat geprüft. Warte nach Möglichkeit auf „Empfang bereit“.';
+    bleLog('basis-empfang-bereit',{active:['FFF1']});
     setSyncText();
-
-    // Read optional information only after the reception listeners are ready.
-    await readOt30Diagnostics(server,device,connectionId);
-    ensureBleConnection(device,connectionId);
-  } catch (e) {
-    bleLog('verbindung-fehler',{error:bleError(e)});
+  } catch(e) {
+    const step=state.blePhase;
+    state.bleConnectionError={step,error:bleError(e)};
+    bleLog('verbindung-fehler',{step,error:bleError(e),code:e?.code??null});
     detachBleChannels();
+    state.bleChannels.FFF1.status='fehlgeschlagen';
+    state.bleChannels.FFF1.error=bleError(e);
+    for(const channel of ['FFF2','FFF4']) state.bleChannels[channel].status='nicht geprüft';
+    state.blePhase='Basisverbindung fehlgeschlagen';
     flushSyncQueue();
+    setConnection('offline','Nicht verbunden');
+    el('connectButton').textContent='OT30 verbinden';
+    el('syncMessage').textContent='Verbindung bei „'+step+'“ fehlgeschlagen. Thermometer einschalten und OT30 erneut auswählen.';
+    setSyncText();
     throw e;
   }
+
+  // A controlled V6.1-only comparison: same reception and protocol export,
+  // but no access at all to the additional channels or services.
+  if(state.bleBaseOnly) {
+    for(const channel of ['FFF2','FFF4']) state.bleChannels[channel].status='deaktiviert (Basistest)';
+    setBlePhase('Empfang bereit · nur FFF1');
+    el('syncMessage').textContent='Basistest aktiv: nur FFF1. Drücke am OT30 die Taste für Speicher/Upload. Das Protokoll erfasst weiterhin alle empfangenen Pakete.';
+    bleLog('empfang-bereit',{active:['FFF1'],mode:'basis-test'});
+    setSyncText();
+    return;
+  }
+
+  // Stage 2: best-effort, read-only diagnostics. Errors here must NEVER
+  // invalidate a working FFF1 listener or mark its data as lost.
+  try {
+    await activateExtraDiagnostics(server,service,device,connectionId);
+  } catch(e) {
+    bleLog('zusatzdiagnose-fehler',{step:state.blePhase,error:bleError(e)});
+    if(e?.name==='TimeoutError') state.bleOptionalBlocked=true;
+    if(state.bleConnectionId===connectionId) {
+      for(const channel of ['FFF2','FFF4']) {
+        const entry=state.bleChannels[channel];
+        if(entry.status==='wartet auf FFF1'||entry.status==='suche') {
+          entry.status='nicht geprüft';
+          entry.error='Zusatzdiagnose unterbrochen';
+        }
+      }
+      if(!state.bleClock) state.bleClock={error:'Zusatzdiagnose unterbrochen: '+bleError(e)};
+    }
+  }
+  if(state.device===device && state.bleConnectionId===connectionId && !device.gatt.connected && state.characteristic) {
+    onDisconnected({target:device});
+  }
+  if(state.device===device && state.bleConnectionId===connectionId && device.gatt.connected && state.characteristic) {
+    const allActive=['FFF1','FFF2','FFF4'].every(channel=>state.bleChannels[channel].status==='aktiv');
+    setBlePhase('Empfang bereit');
+    setConnection('online','OT30 verbunden');
+    el('syncMessage').textContent=allActive
+      ? 'Empfang bereit: alle drei Kanäle aktiv. Drücke am OT30 die Taste für Speicher/Upload.'
+      : 'Empfang bereit: FFF1 aktiv. Einige Zusatzfunktionen sind nicht verfügbar (siehe Diagnose). Drücke am OT30 die Taste für Speicher/Upload.';
+    bleLog('empfang-bereit',{active:Object.keys(state.bleChannels).filter(k=>state.bleChannels[k].status==='aktiv')});
+  }
   setSyncText();
+}
+
+async function activateExtraDiagnostics(server,service,device,connectionId) {
+  // If FFF1 immediately starts its history dump, wait for the quiet period
+  // before additional GATT reads/subscriptions to avoid disturbing it.
+  const start=Date.now();
+  if(state.syncReceiving) bleLog('zusatzdiagnose-wartet-auf-empfang');
+  while(state.syncReceiving && Date.now()-start<5000) {
+    await bleDelay(100);
+    ensureBleConnection(device,connectionId);
+  }
+  if(state.syncReceiving) throw new Error('Laufende Übertragung – Zusatzdiagnose übersprungen');
+  for(const channel of ['FFF2','FFF4']) {
+    ensureBleConnection(device,connectionId);
+    const entry=state.bleChannels[channel];
+    let operation='finden';
+    try {
+      entry.status='suche';
+      setBlePhase(channel+' suchen');
+      const ch=await bleOptional(()=>service.getCharacteristic(OT30_CHANNELS[channel]),channel+' suchen');
+      ensureBleConnection(device,connectionId);
+      registerBleListener(channel,ch,connectionId);
+      operation='anmelden';
+      entry.status='anmelden';
+      setBlePhase(channel+' anmelden');
+      bleLog('anmelden-start',{channel});
+      await bleOptional(()=>ch.startNotifications(),channel+' anmelden');
+      ensureBleConnection(device,connectionId);
+      entry.status='aktiv';
+      bleLog('kanal-aktiv',{channel});
+    } catch(e) {
+      ensureBleConnection(device,connectionId);
+      entry.status=operation==='finden'?'nicht verfügbar':'nicht bestätigt';
+      entry.error=bleError(e);
+      bleLog('kanal-fehler',{channel,operation,error:entry.error});
+      // A timeout cannot cancel the outstanding native operation. Don't send
+      // more optional requests on this connection in that case.
+      if(e?.name==='TimeoutError') throw e;
+    }
+  }
+  await readOt30Diagnostics(server,device,connectionId);
 }
 
 function decodeDeviceClock(bytes, phoneTime=new Date()) {
@@ -692,30 +799,39 @@ function decodeDeviceClock(bytes, phoneTime=new Date()) {
 }
 
 async function readOt30Diagnostics(server,device,connectionId) {
-  // FFF4 READ can reveal status/control data. Log the direct read response
-  // separately without importing it. Some Web Bluetooth bridges also dispatch
-  // characteristicvaluechanged during reads: mark such events in the log and
-  // apply the same strict signature validation and deduplication to them.
   const ch=state.bleChannels.FFF4?.characteristic;
-  if (ch) {
+  if(ch) {
     try {
+      setBlePhase('FFF4 lesen');
       state.bleReadChannel='FFF4';
       const value=await bleOptional(()=>ch.readValue(),'FFF4 lesen',3000);
       ensureBleConnection(device,connectionId);
       const bytes=copyBleValue(value);
       state.bleStatusRead={hex:bleHex(bytes),length:bytes.length};
       bleLog('gelesen',{channel:'FFF4',uuid:OT30_CHANNELS.FFF4,...state.bleStatusRead});
-    } catch (e) {
+    } catch(e) {
       ensureBleConnection(device,connectionId);
       state.bleStatusRead={error:bleError(e)};
       bleLog('lese-fehler',{channel:'FFF4',error:state.bleStatusRead.error});
+      if(e?.name==='TimeoutError') throw e;
     } finally { if(state.bleConnectionId===connectionId) state.bleReadChannel=null; }
   }
+  await readDeviceClock(server,device,connectionId);
+}
+
+async function readDeviceClock(server,device,connectionId) {
+  if(state.bleOptionalBlocked) {
+    state.bleClock={error:'Optionale Anfrage blockiert. Bitte erneut synchronisieren.'};
+    setSyncText(); return;
+  }
   try {
+    setBlePhase('Geräteuhr suchen');
     const service=await bleOptional(()=>server.getPrimaryService(CLOCK_SERVICE),'Uhr suchen',3000);
     ensureBleConnection(device,connectionId);
+    setBlePhase('2A2B suchen');
     const clock=await bleOptional(()=>service.getCharacteristic(CLOCK_CHARACTERISTIC),'Uhr finden',3000);
     ensureBleConnection(device,connectionId);
+    setBlePhase('2A2B lesen');
     const value=await bleOptional(()=>clock.readValue(),'Uhr lesen',3000);
     ensureBleConnection(device,connectionId);
     const bytes=copyBleValue(value);
@@ -723,47 +839,76 @@ async function readOt30Diagnostics(server,device,connectionId) {
     bleLog('gelesen',{channel:'2A2B',uuid:CLOCK_CHARACTERISTIC,length:bytes.length,hex:raw});
     state.bleClock={...decodeDeviceClock(bytes),hex:raw};
     bleLog('uhr-vergleich',{...state.bleClock});
-  } catch (e) {
+  } catch(e) {
     ensureBleConnection(device,connectionId);
     state.bleClock={error:bleError(e)};
     bleLog('lese-fehler',{channel:'2A2B',error:state.bleClock.error});
+    if(e?.name==='TimeoutError') state.bleOptionalBlocked=true;
   }
   setSyncText();
 }
 
-async function connectOt30(manual=true) {
-  if (!navigator.bluetooth) {
+function sameBleDevice(a,b) { return Boolean(a&&b&&(a===b||(a.id&&b.id&&a.id===b.id))); }
+
+async function connectOt30(manual=true,includeClock=false) {
+  if(!navigator.bluetooth) {
     setConnection('offline','Bluetooth nicht verfügbar');
-    el('syncMessage').textContent = 'Dieser Browser unterstützt Web Bluetooth nicht. Öffne die Seite auf dem iPhone in Bluefy.';
+    el('syncMessage').textContent='Dieser Browser unterstützt Web Bluetooth nicht. Öffne die Seite auf dem iPhone in Bluefy.';
     return;
   }
-  if (state.bleSelecting || state.bleRestarting || state.attachPromise) return;
-  state.bleSelecting = true;
+  if(state.bleSelecting||state.bleRestarting||state.attachPromise) return;
+  state.bleSelecting=true;
+  // Preserve the original pairing request exactly for normal connections.
+  // Request the extra service only after an explicit separate user action.
+  const services=includeClock?[OT30_SERVICE,CLOCK_SERVICE]:[OT30_SERVICE];
+  if(!state.characteristic) state.bleConnectionError=null;
+  let step='Geräteauswahl';
   try {
-    let device = null;
-    if (!manual && navigator.bluetooth.getDevices) {
-      const known = await navigator.bluetooth.getDevices();
-      device = known.find(d => (d.name || '').toUpperCase().includes('OT30')) || known[0] || null;
-      if (!device) return;
-    }
-    if (!device) {
-      device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'OT30' }], optionalServices: [OT30_SERVICE,CLOCK_SERVICE] });
-    }
-    // A manual device selection may newly grant access to the clock service.
-    // Retry just the optional reads if still connected to this very device.
-    if (state.device === device && device.gatt.connected && state.characteristic) {
-      if (!state.bleClock || state.bleClock.error) {
-        await readOt30Diagnostics(device.gatt,device,state.bleConnectionId);
+    let device=null;
+    if(!manual) {
+      if(!navigator.bluetooth.getDevices) {
+        bleLog('automatische-auswahl-nicht-verfügbar'); return;
       }
-    } else await attachDevice(device);
-  } catch (e) {
-    bleLog('auswahl-oder-verbindungsfehler',{error:bleError(e)});
+      step='Bekannte Geräte suchen';
+      bleLog('auswahl-start',{mode:'bekanntes-gerät'});
+      const known=await navigator.bluetooth.getDevices();
+      device=known.find(d=>(d.name||'').toUpperCase().includes('OT30'))||(known.length===1?known[0]:null);
+      if(!device) { bleLog('kein-bekanntes-ot30'); return; }
+    } else {
+      bleLog('auswahl-start',{mode:includeClock?'optionale-uhr-freigeben':'v6.1-standard',optionalServices:services});
+      // Must be invoked directly in the button gesture; no delays before it.
+      device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'OT30'}],optionalServices:services});
+    }
+    if(!device) return;
+    bleLog('auswahl-erfolgreich',{mode:includeClock?'uhr':'basis',name:device.name||'(ohne Namen)'});
+    if(sameBleDevice(state.device,device)&&state.device.gatt.connected&&state.characteristic) {
+      if(includeClock) {
+        step='Geräteuhr lesen';
+        await readDeviceClock(state.device.gatt,state.device,state.bleConnectionId);
+        setBlePhase('Empfang bereit');
+      } else {
+        bleLog('basisverbindung-bereits-aktiv');
+      }
+    } else if(includeClock&&state.characteristic&&state.device?.gatt.connected) {
+      toast('Bitte dasselbe OT30 auswählen. Die bestehende Verbindung bleibt unverändert.');
+      bleLog('uhr-auswahl-anderes-gerät');
+    } else {
+      step='Basisverbindung';
+      await attachDevice(device);
+    }
+  } catch(e) {
+    bleLog('auswahl-oder-verbindungsfehler',{step:state.bleConnectionError?.step||step,error:bleError(e),code:e?.code??null});
     console.warn('Bluetooth-Verbindung fehlgeschlagen',e);
-    if (!state.characteristic) {
+    if(!state.characteristic) {
+      if(!state.bleConnectionError) state.bleConnectionError={step,error:bleError(e)};
       setConnection('offline','Nicht verbunden');
-      el('connectButton').textContent = 'OT30 verbinden';
-      el('syncMessage').textContent = 'Verbindung nicht hergestellt. Bitte OT30 einschalten und erneut versuchen.';
-      if (manual) toast('Verbindung nicht hergestellt. Bitte OT30 einschalten und erneut versuchen.');
+      el('connectButton').textContent='OT30 verbinden';
+      el('syncMessage').textContent='Verbindung bei „'+state.bleConnectionError.step+'“ fehlgeschlagen. Bitte OT30 einschalten und erneut auswählen.';
+      if(manual) toast('Verbindung nicht hergestellt. Bitte OT30 erneut auswählen.');
+    } else if(includeClock) {
+      // A declined or failed extra permission must not affect data reception.
+      state.bleClock={error:bleError(e)};
+      toast('Uhrzugriff nicht hergestellt. FFF1 bleibt aktiv.');
     }
   } finally {
     state.bleSelecting=false;
@@ -801,11 +946,21 @@ async function restartOt30Sync() {
   }
 }
 
+async function toggleBasicSyncMode() {
+  if(state.bleSelecting||state.bleRestarting||state.attachPromise) return;
+  if(!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
+  state.bleBaseOnly=!state.bleBaseOnly;
+  bleLog('diagnose-modus',{mode:state.bleBaseOnly?'nur-FFF1':'erweitert'});
+  setSyncText();
+  await restartOt30Sync();
+}
+
 function onDisconnected(event) {
   if (event?.target && event.target!==state.device) return;
   if (state.device?.gatt.connected) return; // stale delayed event from a manual reconnect
   detachBleChannels();
-  bleLog('verbindung-getrennt');
+  bleLog('verbindung-getrennt',{step:state.blePhase});
+  state.blePhase='getrennt';
   flushSyncQueue();
   if (state.bleRestarting || !state.device) return;
   setConnection('offline','Verbindung getrennt');
@@ -820,7 +975,7 @@ function onDisconnected(event) {
 
 function clockDiagnosticText(clock) {
   if (!clock) return 'Noch nicht gelesen';
-  if (clock.error) return 'Nicht lesbar: '+clock.error+' · ggf. OT30 erneut auswählen';
+  if (clock.error) return 'Nicht lesbar: '+clock.error+' · ggf. Uhrzugriff freigeben';
   const diff=clock.differenceSeconds;
   const abs=Math.abs(diff), h=Math.floor(abs/3600), m=Math.floor(abs%3600/60), sec=abs%60;
   const delta=[h? h+' h':'',m?m+' min':'',sec+' s'].filter(Boolean).join(' ');
@@ -833,8 +988,8 @@ function buildBluetoothLog() {
     return [key,{uuid:OT30_CHANNELS[key],status:v.status,error:v.error||null,...state.syncStats.channels[key]}];
   }));
   return {
-    format:'ot30-ble-diagnostic-v1',appVersion:'6.2',exportedAt:new Date().toISOString(),
-    connection:state.bleConnectionId,statistics:state.syncStats,channels,
+    format:'ot30-ble-diagnostic-v1',appVersion:'6.3',exportedAt:new Date().toISOString(),
+    connection:state.bleConnectionId,phase:state.blePhase,diagnosticMode:state.bleBaseOnly?'nur-FFF1':'erweitert',connectionError:state.bleConnectionError,optionalBlocked:state.bleOptionalBlocked,statistics:state.syncStats,channels,
     clock:state.bleClock,fff4Read:state.bleStatusRead,
     pendingMeasurements:state.syncQueue.length,storageError:state.syncStorageError,
     droppedOldLogEntries:state.bleLogDropped,events:state.bleLog.slice(),
@@ -842,7 +997,7 @@ function buildBluetoothLog() {
 }
 
 async function exportBluetoothLog() {
-  const filename=`ot30-bluetooth-v6.2-${localDateKey(new Date())}.json`;
+  const filename=`ot30-bluetooth-v6.3-${localDateKey(new Date())}.json`;
   const content=JSON.stringify(buildBluetoothLog(),null,2);
   try {
     if (navigator.share && typeof File==='function') {
@@ -874,8 +1029,9 @@ function setSyncText() {
   el('syncPacketInfo').textContent=stats.lastPacketLength===null?'':`Letztes Paket: ${stats.lastPacketLength} Byte · ${stats.other} Status-/unbekannte Pakete${stats.lastError?' · Letzter Fehler: '+stats.lastError:''}`;
   el('syncRetrySave').classList.toggle('hidden',!state.syncStorageError);
   const status=el('syncDiagnosticStatus');
-  status.classList.toggle('sync-error',state.syncStorageError||stats.errors>0);
+  status.classList.toggle('sync-error',state.syncStorageError||stats.errors>0||Boolean(state.bleConnectionError));
   if (state.syncStorageError) status.textContent=`Speichern fehlgeschlagen: ${state.syncQueue.length} gültige Pakete warten. Bitte nicht neu laden, sondern Speichern erneut versuchen.`;
+  else if (state.bleConnectionError && !state.characteristic) status.textContent='Verbindung fehlgeschlagen bei '+state.bleConnectionError.step+': '+state.bleConnectionError.error;
   else if (state.syncReceiving) status.textContent='Daten werden empfangen und gesammelt…';
   else if (state.syncRenderPending) status.textContent='Messwerte gespeichert. Anzeige wird aktualisiert.';
   else if (state.syncNewConnection && state.characteristic) status.textContent=stats.received?'Warte auf Daten der neuen Verbindung. Paketanzahlen zeigen den letzten Empfang.':'Verbunden – noch kein Datenpaket empfangen. Drücke am OT30 auf Upload.';
@@ -896,7 +1052,17 @@ function setSyncText() {
   if(el('syncClockStatus')) el('syncClockStatus').textContent=clockDiagnosticText(state.bleClock);
   if(el('syncFff4Read')) el('syncFff4Read').textContent=state.bleStatusRead ? (state.bleStatusRead.error ? 'Nicht lesbar: '+state.bleStatusRead.error : (state.bleStatusRead.hex||'(leer)')) : 'Noch nicht gelesen';
   if(el('syncLogCount')) el('syncLogCount').textContent=`${state.bleLog.length} Protokolleinträge seit Öffnen${state.bleLogDropped?' · '+state.bleLogDropped+' ältere verworfen':''}`;
-  if(el('syncRestart')) el('syncRestart').disabled=Boolean(state.bleRestarting||state.bleSelecting||state.attachPromise);
+  const busy=Boolean(state.bleRestarting||state.bleSelecting||state.attachPromise);
+  if(el('syncRestart')) el('syncRestart').disabled=busy;
+  if(el('syncClockPermission')) {
+    el('syncClockPermission').disabled=busy||!state.characteristic||state.bleOptionalBlocked||state.bleBaseOnly;
+    el('syncClockPermission').classList.toggle('hidden',state.bleBaseOnly||Boolean(state.bleClock&&!state.bleClock.error));
+  }
+  if(el('syncBasicTest')) {
+    el('syncBasicTest').disabled=busy;
+    el('syncBasicTest').textContent=state.bleBaseOnly?'Zusatzkanäle wieder aktivieren':'Nur FFF1 testen';
+  }
+  if(el('syncConnectionStep')) el('syncConnectionStep').textContent=state.blePhase;
 }
 
 function renderLatest() {
@@ -2115,7 +2281,7 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:6,appVersion:'6.2',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:6,appVersion:'6.3',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
@@ -2548,7 +2714,7 @@ function wireUi() {
     if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
     const device = state.device;
     if(state.reconnectTimer) clearTimeout(state.reconnectTimer);
-    detachBleChannels(); state.device=null;
+    detachBleChannels(); state.device=null; state.bleConnectionError=null; state.blePhase='nicht verbunden';
     if(device) {
       device.removeEventListener?.('gattserverdisconnected',onDisconnected);
       if(device.gatt.connected) device.gatt.disconnect();
@@ -2561,6 +2727,8 @@ function wireUi() {
   el('syncRetrySave')?.addEventListener('click',()=>flushSyncQueue());
   el('syncRestart')?.addEventListener('click',restartOt30Sync);
   el('syncExportLog')?.addEventListener('click',exportBluetoothLog);
+  el('syncClockPermission')?.addEventListener('click',()=>connectOt30(true,true));
+  el('syncBasicTest')?.addEventListener('click',toggleBasicSyncMode);
   window.addEventListener('pagehide',()=>flushSyncQueue(false));
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='hidden') flushSyncQueue(false);

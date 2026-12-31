@@ -10,7 +10,7 @@
 <title>Basaltemperatur</title>
 <link href="manifest.webmanifest" rel="manifest"/>
 <link href="icon.svg" rel="icon" type="image/svg+xml"/>
-<link href="styles.css?v=6.2" rel="stylesheet"/>
+<link href="styles.css?v=6.3" rel="stylesheet"/>
 </head>
 <body>
 <div class="app-shell">
@@ -44,6 +44,7 @@
 <details class="sync-diagnostics" id="syncDiagnostics" open>
 <summary>Bluetooth-Diagnose</summary>
 <p id="syncDiagnosticStatus" aria-live="polite">Noch kein Datenpaket seit dem Öffnen empfangen.</p>
+<small class="sync-packet-info">Verbindungsschritt: <strong id="syncConnectionStep">nicht verbunden</strong></small>
 <div class="sync-counts">
 <div><strong id="syncReceived">0</strong><small>Empfangen</small></div>
 <div><strong id="syncAdded">0</strong><small>Neu gespeichert</small></div>
@@ -63,6 +64,8 @@
 </div>
 <div class="sync-diagnostic-actions">
 <button class="secondary-button" id="syncRestart" type="button">Erneut synchronisieren</button>
+<button class="secondary-button" id="syncBasicTest" type="button">Nur FFF1 testen</button>
+<button class="secondary-button" id="syncClockPermission" type="button" disabled>Uhrzugriff freigeben (optional)</button>
 <button class="secondary-button" id="syncExportLog" type="button">Bluetooth-Protokoll exportieren</button>
 </div>
 <small class="sync-packet-info" id="syncLogCount">0 Protokolleinträge seit Öffnen</small>
@@ -323,7 +326,7 @@
 <div class="card">
 <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
 <div class="app-info-grid">
-<span>Version</span><strong>6.2</strong>
+<span>Version</span><strong>6.3</strong>
 <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
 <span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
 <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
@@ -480,6 +483,6 @@
 </div>
 </div>
 </dialog>
-<script src="app.js?v=6.2"></script>
+<script src="app.js?v=6.3"></script>
 </body>
 </html>
