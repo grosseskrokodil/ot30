@@ -334,3 +334,13 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 6px; color
 .sync-diagnostic-actions button { min-height:44px; font-size:13px; }
 .sync-diagnostic-actions button:disabled { opacity:.55; cursor:default; }
 .sync-log-note { display:block; margin-top:5px; font-size:11px; color:var(--muted); line-height:1.4; }
+
+/* Current Time service: explicit, verified clock adjustment */
+.clock-panel { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 15px; background: var(--primary-soft); display: grid; gap: 7px; }
+.clock-panel > strong { color: var(--primary-dark); font-size: 13px; }
+.clock-panel > p { font-size: 13px; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.clock-panel > small { font-size: 11px; line-height: 1.4; color: var(--muted); }
+.clock-panel.clock-warning { border-color: #ead9a8; background: #fff8e5; color: #745a16; }
+.clock-panel.clock-warning > strong, .clock-panel.clock-warning > small { color: #745a16; }
+.clock-panel button { min-height: 44px; font-size: 13px; }
+.clock-panel button:disabled { opacity: .55; cursor: default; }

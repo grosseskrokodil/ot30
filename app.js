@@ -8,6 +8,8 @@ const OT30_CHANNELS = {
 const CLOCK_SERVICE = '00001805-0000-1000-8000-00805f9b34fb';
 const CLOCK_CHARACTERISTIC = '00002a2b-0000-1000-8000-00805f9b34fb';
 const BLE_LOG_LIMIT = 4000;
+const CLOCK_WARNING_SECONDS = 120;
+const CLOCK_VERIFY_SECONDS = 15;
 const STORAGE_KEY = 'ot30-basal-v6';
 const LEGACY_KEYS = ['ot30-basal-v5', 'ot30-basal-v4', 'ot30-basal-v3', 'ot30-basal-v2', 'ot30-basal-v1'];
 const DAY_MS = 86400000;
@@ -70,6 +72,9 @@ const state = {
   bleLogDropped: 0,
   bleLogSequence: 0,
   bleClock: null,
+  bleClockCharacteristic: null,
+  bleClockSyncing: false,
+  bleClockSyncResult: null,
   bleStatusRead: null,
   bleReadChannel: null,
   bleRestarting: false,
@@ -534,8 +539,8 @@ function setConnection(status, text) {
   el('connectionText').textContent = text;
 }
 
-// All GATT access is read/subscribe only. We deliberately do not send any
-// vendor-specific write commands (FFF3 or FFF4), nor change the device clock.
+// Receive/diagnostic access remains read/subscribe only. The only explicit
+// write action in V6.4 is the standard Current Time characteristic (2A2B).
 function detachBleChannels() {
   for (const entry of Object.values(state.bleChannels)) {
     if (entry.characteristic && entry.listener) {
@@ -546,6 +551,7 @@ function detachBleChannels() {
     if (entry.status === 'aktiv' || entry.status === 'anmelden') entry.status = 'getrennt';
   }
   state.characteristic = null;
+  state.bleClockCharacteristic = null;
 }
 
 function channelState(channel) {
@@ -576,7 +582,7 @@ async function bleOptional(operation, label, timeout=4500) {
 }
 
 async function attachDevice(device) {
-  if (!device) return;
+  if (!device || state.bleClockSyncing) return;
   if (state.attachPromise) return state.attachPromise;
   if (state.device === device && device.gatt.connected && state.characteristic) return;
   if (!flushSyncQueue()) throw new Error('Empfangene Messwerte noch nicht gespeichert');
@@ -644,6 +650,8 @@ async function attachDeviceOnce(device) {
     status:channel==='FFF1'?'suche':'wartet auf FFF1',characteristic:null,listener:null,error:''
   }]));
   state.bleClock=null;
+  state.bleClockCharacteristic=null;
+  state.bleClockSyncResult=null;
   state.bleStatusRead=null;
   state.bleReadChannel=null;
   state.bleConnectionError=null;
@@ -819,11 +827,49 @@ async function readOt30Diagnostics(server,device,connectionId) {
   await readDeviceClock(server,device,connectionId);
 }
 
+function encodeDeviceClock(phoneTime=new Date()) {
+  // Standard CTS, local civil time (not UTC), Monday=1, Sunday=7.
+  const year=phoneTime.getFullYear();
+  if (!Number.isFinite(phoneTime.getTime()) || year<1900 || year>9999) throw new Error('Ungültige iPhone-Uhr');
+  return Uint8Array.of(year&255,year>>8,phoneTime.getMonth()+1,phoneTime.getDate(),
+    phoneTime.getHours(),phoneTime.getMinutes(),phoneTime.getSeconds(),
+    phoneTime.getDay()||7,Math.floor(phoneTime.getMilliseconds()*256/1000),
+    0x01); // manual adjustment triggered by the user
+}
+
+function clockWriteMethod(clock) {
+  if(!clock || clock.properties?.write===false) return null;
+  if(typeof clock.writeValueWithResponse==='function') return 'writeValueWithResponse';
+  // Bluefy and older Web Bluetooth implementations expose the legacy method.
+  if(typeof clock.writeValue==='function') return 'writeValue';
+  return null;
+}
+
+async function readCurrentClock(clock,device,connectionId) {
+  const value=await bleOptional(()=>clock.readValue(),'Uhr lesen',3000);
+  ensureBleConnection(device,connectionId);
+  const bytes=copyBleValue(value);
+  const raw=bleHex(bytes);
+  bleLog('gelesen',{channel:'2A2B',uuid:CLOCK_CHARACTERISTIC,length:bytes.length,hex:raw});
+  if(bytes.length===10) state.bleClockCharacteristic=clock;
+  // A 10-byte packet with an unset/invalid date can still be corrected.
+  try {
+    state.bleClock={...decodeDeviceClock(bytes),hex:raw};
+    bleLog('uhr-vergleich',{...state.bleClock});
+    return state.bleClock;
+  } catch(e) {
+    state.bleClock={error:bleError(e),hex:raw};
+    bleLog('lese-fehler',{channel:'2A2B',error:state.bleClock.error});
+    throw e;
+  }
+}
+
 async function readDeviceClock(server,device,connectionId) {
   if(state.bleOptionalBlocked) {
     state.bleClock={error:'Optionale Anfrage blockiert. Bitte erneut synchronisieren.'};
     setSyncText(); return;
   }
+  state.bleClockCharacteristic=null;
   try {
     setBlePhase('Geräteuhr suchen');
     const service=await bleOptional(()=>server.getPrimaryService(CLOCK_SERVICE),'Uhr suchen',3000);
@@ -832,20 +878,69 @@ async function readDeviceClock(server,device,connectionId) {
     const clock=await bleOptional(()=>service.getCharacteristic(CLOCK_CHARACTERISTIC),'Uhr finden',3000);
     ensureBleConnection(device,connectionId);
     setBlePhase('2A2B lesen');
-    const value=await bleOptional(()=>clock.readValue(),'Uhr lesen',3000);
-    ensureBleConnection(device,connectionId);
-    const bytes=copyBleValue(value);
-    const raw=bleHex(bytes);
-    bleLog('gelesen',{channel:'2A2B',uuid:CLOCK_CHARACTERISTIC,length:bytes.length,hex:raw});
-    state.bleClock={...decodeDeviceClock(bytes),hex:raw};
-    bleLog('uhr-vergleich',{...state.bleClock});
+    await readCurrentClock(clock,device,connectionId);
   } catch(e) {
     ensureBleConnection(device,connectionId);
-    state.bleClock={error:bleError(e)};
-    bleLog('lese-fehler',{channel:'2A2B',error:state.bleClock.error});
+    if(!state.bleClockCharacteristic) state.bleClock={error:bleError(e)};
+    bleLog('lese-fehler',{channel:'2A2B',error:bleError(e)});
     if(e?.name==='TimeoutError') state.bleOptionalBlocked=true;
   }
   setSyncText();
+}
+
+async function synchronizeDeviceClock() {
+  const device=state.device, connectionId=state.bleConnectionId;
+  const clock=state.bleClockCharacteristic;
+  const method=clockWriteMethod(clock);
+  if(state.bleClockSyncing||state.bleRestarting||state.bleSelecting||state.attachPromise) return;
+  if(!device?.gatt.connected||!state.characteristic||state.bleBaseOnly||state.bleOptionalBlocked||!method||state.bleClockSyncResult?.success===false) return;
+  if(state.syncReceiving) return toast('Bitte warte, bis die Messwertübertragung abgeschlossen ist.');
+  if(!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
+  state.bleClockSyncing=true;
+  state.bleClockSyncResult=null;
+  setSyncText();
+  let attempted=false, acknowledged=false;
+  try {
+    ensureBleConnection(device,connectionId);
+    const target=new Date();
+    const bytes=encodeDeviceClock(target);
+    bleLog('uhr-schreiben-start',{channel:'2A2B',uuid:CLOCK_CHARACTERISTIC,method,
+      previous:state.bleClock, target:target.toISOString(),hex:bleHex(bytes)});
+    setBlePhase('Geräteuhr einstellen');
+    attempted=true;
+    await bleOptional(()=>clock[method](bytes),'Uhr schreiben',5000);
+    ensureBleConnection(device,connectionId);
+    acknowledged=true;
+    bleLog('uhr-schreiben-bestätigt',{channel:'2A2B',method});
+    await bleDelay(250);
+    ensureBleConnection(device,connectionId);
+    setBlePhase('Geräteuhr erneut lesen');
+    const result=await readCurrentClock(clock,device,connectionId);
+    if(Math.abs(result.differenceSeconds)>CLOCK_VERIFY_SECONDS) {
+      throw new Error('Geräteuhr weicht nach dem Schreiben noch vom iPhone ab');
+    }
+    state.bleClockSyncResult={success:true,at:new Date().toISOString(),differenceSeconds:result.differenceSeconds};
+    bleLog('uhr-synchronisiert',{...state.bleClockSyncResult});
+  } catch(e) {
+    const sameConnection=state.device===device&&state.bleConnectionId===connectionId;
+    if(sameConnection) {
+      if(e?.name==='TimeoutError') state.bleOptionalBlocked=true;
+      state.bleClockSyncResult={success:false,attempted,acknowledged,error:bleError(e)};
+      // A write can be applied even if the acknowledgement/readback is lost.
+      // Never repeat automatically or announce success without a verified read.
+      bleLog('uhr-synchronisierung-fehler',{...state.bleClockSyncResult});
+    }
+  } finally {
+    state.bleClockSyncing=false;
+    if(state.device===device&&state.bleConnectionId===connectionId&&device.gatt.connected&&state.characteristic) {
+      setBlePhase('Empfang bereit');
+    } else if(state.device===device&&!device.gatt.connected) {
+      // A disconnect during an outstanding write may have deferred reconnect.
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer=setTimeout(()=>{if(state.device===device&&!state.bleRestarting&&!state.bleSelecting) attachDevice(device).catch(()=>{});},2500);
+    }
+    setSyncText();
+  }
 }
 
 function sameBleDevice(a,b) { return Boolean(a&&b&&(a===b||(a.id&&b.id&&a.id===b.id))); }
@@ -856,7 +951,7 @@ async function connectOt30(manual=true,includeClock=false) {
     el('syncMessage').textContent='Dieser Browser unterstützt Web Bluetooth nicht. Öffne die Seite auf dem iPhone in Bluefy.';
     return;
   }
-  if(state.bleSelecting||state.bleRestarting||state.attachPromise) return;
+  if(state.bleSelecting||state.bleRestarting||state.attachPromise||state.bleClockSyncing) return;
   state.bleSelecting=true;
   // Preserve the original pairing request exactly for normal connections.
   // Request the extra service only after an explicit separate user action.
@@ -917,7 +1012,7 @@ async function connectOt30(manual=true,includeClock=false) {
 }
 
 async function restartOt30Sync() {
-  if (!navigator.bluetooth || state.bleRestarting || state.bleSelecting || state.attachPromise) return;
+  if (!navigator.bluetooth || state.bleRestarting || state.bleSelecting || state.attachPromise || state.bleClockSyncing) return;
   if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   const device=state.device;
   if (!device) return connectOt30(true);
@@ -947,7 +1042,7 @@ async function restartOt30Sync() {
 }
 
 async function toggleBasicSyncMode() {
-  if(state.bleSelecting||state.bleRestarting||state.attachPromise) return;
+  if(state.bleSelecting||state.bleRestarting||state.attachPromise||state.bleClockSyncing) return;
   if(!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
   state.bleBaseOnly=!state.bleBaseOnly;
   bleLog('diagnose-modus',{mode:state.bleBaseOnly?'nur-FFF1':'erweitert'});
@@ -977,8 +1072,8 @@ function clockDiagnosticText(clock) {
   if (!clock) return 'Noch nicht gelesen';
   if (clock.error) return 'Nicht lesbar: '+clock.error+' · ggf. Uhrzugriff freigeben';
   const diff=clock.differenceSeconds;
-  const abs=Math.abs(diff), h=Math.floor(abs/3600), m=Math.floor(abs%3600/60), sec=abs%60;
-  const delta=[h? h+' h':'',m?m+' min':'',sec+' s'].filter(Boolean).join(' ');
+  const abs=Math.abs(diff), days=Math.floor(abs/86400), h=Math.floor(abs%86400/3600), m=Math.floor(abs%3600/60), sec=abs%60;
+  const delta=[days?days+' Tage':'',h?h+' h':'',m?m+' min':'',sec?sec+' s':''].filter(Boolean).join(' ');
   return `${formatDate(clock.deviceDate)} · ${clock.deviceTime} · iPhone beim Lesen: ${formatDate(clock.phoneDate)} · ${clock.phoneTime} · ${abs<5?'Uhren stimmen ungefähr überein':delta+(diff>0?' vor der iPhone-Uhr':' hinter der iPhone-Uhr')}`;
 }
 
@@ -988,16 +1083,16 @@ function buildBluetoothLog() {
     return [key,{uuid:OT30_CHANNELS[key],status:v.status,error:v.error||null,...state.syncStats.channels[key]}];
   }));
   return {
-    format:'ot30-ble-diagnostic-v1',appVersion:'6.3',exportedAt:new Date().toISOString(),
+    format:'ot30-ble-diagnostic-v1',appVersion:'6.4',exportedAt:new Date().toISOString(),
     connection:state.bleConnectionId,phase:state.blePhase,diagnosticMode:state.bleBaseOnly?'nur-FFF1':'erweitert',connectionError:state.bleConnectionError,optionalBlocked:state.bleOptionalBlocked,statistics:state.syncStats,channels,
-    clock:state.bleClock,fff4Read:state.bleStatusRead,
+    clock:state.bleClock,clockSynchronization:state.bleClockSyncResult,fff4Read:state.bleStatusRead,
     pendingMeasurements:state.syncQueue.length,storageError:state.syncStorageError,
     droppedOldLogEntries:state.bleLogDropped,events:state.bleLog.slice(),
   };
 }
 
 async function exportBluetoothLog() {
-  const filename=`ot30-bluetooth-v6.3-${localDateKey(new Date())}.json`;
+  const filename=`ot30-bluetooth-v6.4-${localDateKey(new Date())}.json`;
   const content=JSON.stringify(buildBluetoothLog(),null,2);
   try {
     if (navigator.share && typeof File==='function') {
@@ -1012,6 +1107,48 @@ async function exportBluetoothLog() {
     if (e?.name==='AbortError') return;
     download(filename,content,'application/json');
   }
+}
+
+function renderClockPanel(busy) {
+  const panel=el('clockPanel'), message=el('clockPanelMessage'), button=el('syncSetClock');
+  if(!panel||!message||!button) return;
+  const connected=Boolean(state.device?.gatt.connected&&state.characteristic);
+  const clock=state.bleClock, result=state.bleClockSyncResult;
+  const visible=!state.bleBaseOnly&&(connected||state.bleClockSyncing||Boolean(result&&!result.success));
+  panel.classList.toggle('hidden',!visible);
+  if(!visible) return;
+  const writable=Boolean(clockWriteMethod(state.bleClockCharacteristic));
+  let warning=false, description='';
+  if(state.bleClockSyncing) {
+    description='Datum und Uhrzeit werden eingestellt und anschließend zurückgelesen…';
+  } else if(result&&!result.success) {
+    warning=true;
+    description='Uhrkorrektur nicht bestätigt. '+result.error+'. Bitte erneut verbinden und Uhr prüfen, bevor du es nochmals versuchst.';
+  } else if(result?.success&&connected) {
+    description='Thermometeruhr synchronisiert und erfolgreich überprüft. Schalte das OT30 aus und wieder ein, um zu prüfen, ob die Uhrzeit erhalten bleibt.';
+  } else if(!clock&&!busy) {
+    warning=true;
+    description='Geräteuhr noch nicht geprüft. Bitte erneut synchronisieren.';
+  } else if(!clock) {
+    description='Geräteuhr wird geprüft…';
+  } else if(clock.error) {
+    warning=true;
+    description=state.bleClockCharacteristic
+      ? 'Das Thermometer liefert kein gültiges Datum. Stelle die Geräteuhr auf die iPhone-Uhr ein.'
+      : 'Geräteuhr konnte nicht geprüft werden. Prüfe den Uhrzugriff in der Bluetooth-Diagnose oder verbinde das OT30 erneut.';
+  } else if(Math.abs(clock.differenceSeconds)>CLOCK_WARNING_SECONDS) {
+    warning=true;
+    description='Achtung: Datum oder Zeit des OT30 stimmt nicht mit dem iPhone überein ('+formatDate(clock.deviceDate)+' · '+clock.deviceTime+'). Neue Messungen können dadurch falsch datiert sein.';
+  } else {
+    description='Geräteuhr geprüft: '+formatDate(clock.deviceDate)+' · '+clock.deviceTime+' (beim Lesen).';
+  }
+  if(connected&&!busy&&state.bleClockCharacteristic&&!writable) description+=' Dieser Browser stellt keinen unterstützten Schreibzugriff bereit.';
+  if(state.bleOptionalBlocked&&!state.bleClockSyncing) description+=' Bitte zuerst neu verbinden.';
+  message.textContent=description;
+  panel.classList.toggle('clock-warning',warning);
+  button.classList.toggle('hidden',!(connected&&writable));
+  button.disabled=busy||!connected||state.syncReceiving||state.bleOptionalBlocked||state.syncStorageError||Boolean(result&&!result.success);
+  button.textContent=state.bleClockSyncing?'Uhr wird synchronisiert…':'Thermometeruhr synchronisieren';
 }
 
 function setSyncText() {
@@ -1052,11 +1189,12 @@ function setSyncText() {
   if(el('syncClockStatus')) el('syncClockStatus').textContent=clockDiagnosticText(state.bleClock);
   if(el('syncFff4Read')) el('syncFff4Read').textContent=state.bleStatusRead ? (state.bleStatusRead.error ? 'Nicht lesbar: '+state.bleStatusRead.error : (state.bleStatusRead.hex||'(leer)')) : 'Noch nicht gelesen';
   if(el('syncLogCount')) el('syncLogCount').textContent=`${state.bleLog.length} Protokolleinträge seit Öffnen${state.bleLogDropped?' · '+state.bleLogDropped+' ältere verworfen':''}`;
-  const busy=Boolean(state.bleRestarting||state.bleSelecting||state.attachPromise);
+  const busy=Boolean(state.bleRestarting||state.bleSelecting||state.attachPromise||state.bleClockSyncing);
+  renderClockPanel(busy);
   if(el('syncRestart')) el('syncRestart').disabled=busy;
   if(el('syncClockPermission')) {
     el('syncClockPermission').disabled=busy||!state.characteristic||state.bleOptionalBlocked||state.bleBaseOnly;
-    el('syncClockPermission').classList.toggle('hidden',state.bleBaseOnly||Boolean(state.bleClock&&!state.bleClock.error));
+    el('syncClockPermission').classList.toggle('hidden',state.bleBaseOnly||Boolean(state.bleClockCharacteristic));
   }
   if(el('syncBasicTest')) {
     el('syncBasicTest').disabled=busy;
@@ -2281,7 +2419,7 @@ function renderBackupStatus() {
 }
 
 function fullStatePayload(exportedAt=new Date().toISOString()) {
-  return {backupVersion:1,version:6,appVersion:'6.3',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
+  return {backupVersion:1,version:6,appVersion:'6.4',exportedAt,measurements:state.measurements,cycleStarts:state.cycleStarts,cycleStartAuthorityRanges:state.cycleStartAuthorityRanges,dayData:state.dayData,settings:state.settings,lastSync:state.lastSync};
 }
 
 async function exportBackup() {
@@ -2710,7 +2848,7 @@ function wireUi() {
   el('applyRestore').addEventListener('click',applyPendingRestore);
 
   el('forgetDevice').addEventListener('click',()=>{
-    if (state.attachPromise || state.bleRestarting || state.bleSelecting) return toast('Bitte warten, bis der Bluetooth-Vorgang abgeschlossen ist.');
+    if (state.attachPromise || state.bleRestarting || state.bleSelecting || state.bleClockSyncing) return toast('Bitte warten, bis der Bluetooth-Vorgang abgeschlossen ist.');
     if (!flushSyncQueue()) return toast('Bitte zuerst die empfangenen Messwerte speichern.');
     const device = state.device;
     if(state.reconnectTimer) clearTimeout(state.reconnectTimer);
@@ -2729,6 +2867,7 @@ function wireUi() {
   el('syncExportLog')?.addEventListener('click',exportBluetoothLog);
   el('syncClockPermission')?.addEventListener('click',()=>connectOt30(true,true));
   el('syncBasicTest')?.addEventListener('click',toggleBasicSyncMode);
+  el('syncSetClock')?.addEventListener('click',synchronizeDeviceClock);
   window.addEventListener('pagehide',()=>flushSyncQueue(false));
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='hidden') flushSyncQueue(false);

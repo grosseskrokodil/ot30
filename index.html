@@ -10,7 +10,7 @@
 <title>Basaltemperatur</title>
 <link href="manifest.webmanifest" rel="manifest"/>
 <link href="icon.svg" rel="icon" type="image/svg+xml"/>
-<link href="styles.css?v=6.3" rel="stylesheet"/>
+<link href="styles.css?v=6.4" rel="stylesheet"/>
 </head>
 <body>
 <div class="app-shell">
@@ -40,6 +40,12 @@
 <div class="hero-actions">
 <button class="primary-button" id="connectButton" type="button">OT30 verbinden</button>
 <button class="secondary-button" id="openTodayButton" type="button">Heutigen Tag bearbeiten</button>
+</div>
+<div class="clock-panel hidden" id="clockPanel">
+<strong>Thermometeruhr</strong>
+<p id="clockPanelMessage" role="status" aria-live="polite"></p>
+<button class="secondary-button hidden" id="syncSetClock" type="button" disabled>Thermometeruhr synchronisieren</button>
+<small>Übernimmt Datum und Uhrzeit des iPhones. Bereits gespeicherte Messwerte werden nicht umdatiert.</small>
 </div>
 <details class="sync-diagnostics" id="syncDiagnostics" open>
 <summary>Bluetooth-Diagnose</summary>
@@ -326,7 +332,7 @@
 <div class="card">
 <div class="section-head"><div><div class="muted">App</div><h2>App-Info</h2></div></div>
 <div class="app-info-grid">
-<span>Version</span><strong>6.3</strong>
+<span>Version</span><strong>6.4</strong>
 <span>Temperaturmessungen</span><strong id="infoMeasurements">0</strong>
 <span>Messungen mit Störfaktor</span><strong id="infoDisturbed">0</strong>
 <span>Tage mit Zervixschleim</span><strong id="infoMucusDays">0</strong>
@@ -483,6 +489,6 @@
 </div>
 </div>
 </dialog>
-<script src="app.js?v=6.3"></script>
+<script src="app.js?v=6.4"></script>
 </body>
 </html>
